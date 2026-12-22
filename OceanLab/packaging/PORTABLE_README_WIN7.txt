@@ -1,4 +1,4 @@
-OceanLab 2.1.5 Windows 7 x64 Legacy Edition
+OceanLab 2.2.0 Windows 7 x64 Legacy Edition
 ================================================
 
 Compatibility
@@ -14,7 +14,7 @@ untrusted networks.
 Unlike Python 3.8, this runtime does not require the Windows 7 KB2533623 update
 for its DLL loading behavior. Windows 7 Service Pack 1 is still recommended.
 
-Operation and performance (2.1.5)
+Operation and performance (2.2.0)
 ---------------------------------
 Compare the displayed exposure and scan count with the next acquisition.
 Preview the filename and open the output folder after saving. Processing
@@ -80,8 +80,8 @@ Previous Tauc preferences retain the direct mode.
 Getting Started
 ---------------
 1. Fully extract the ZIP archive. Do not run it from an archive preview window.
-2. Keep OceanLab-2.1.5.exe and all adjacent files and directories together.
-3. Double-click OceanLab-2.1.5.exe.
+2. Keep OceanLab-2.2.0.exe and all adjacent files and directories together.
+3. Double-click OceanLab-2.2.0.exe.
 4. Simulation mode does not require OceanDirect.
 
 OceanLab automatically checks C:\OceanDirect and the common 64-bit
@@ -110,7 +110,7 @@ Runtime log:   %TEMP%\OceanLab\OceanLab.log
 
 Build Information
 -----------------
-Application: OceanLab 2.1.5
+Application: OceanLab 2.2.0
 Runtime:     CPython 3.7.9 x64
 Packager:    PyInstaller 5.13.2
 Target:      Windows 7 x64 Legacy

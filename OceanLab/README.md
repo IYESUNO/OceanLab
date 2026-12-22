@@ -1,6 +1,6 @@
 # OceanLab Spectroscopy Software — Windows 7 Branch
 
-OceanLab `2.1.5` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
+OceanLab `2.2.0` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
 
 ## Quick Start
 
@@ -18,13 +18,13 @@ python launcher.py --version
 python launcher.py --probe --sdk-home C:\OceanDirect
 ```
 
-For the portable edition, extract the complete ZIP archive and run `OceanLab-2.1.5.exe`. Python is bundled, while OceanDirect is not.
+For the portable edition, extract the complete ZIP archive and run `OceanLab-2.2.0.exe`. Python is bundled, while OceanDirect is not.
 
-## Win7 安装版构建（2.1.5）
+## Win7 安装版构建（2.2.0）
 
-当前 2.1.5 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
+当前 2.2.0 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
 
-双击 `OceanLab-2.1.5-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
+双击 `OceanLab-2.2.0-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
 
 以后升级时先退出 OceanLab，再双击新版安装包。安装包沿用上次位置，更新快捷方式并清理旧版程序文件；同版本可重新安装修复，不允许覆盖安装更旧版本。设置 `%LOCALAPPDATA%\OceanLab\settings.json` 和光谱数据在升级、卸载时保留。从绿色版迁移也会沿用同一用户的设置，原绿色版目录不会删除。
 
@@ -34,7 +34,7 @@ For the portable edition, extract the complete ZIP archive and run `OceanLab-2.1
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup_win7_installer_toolchain.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.1.5"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.2.0"
 ```
 
 编译工具固定为 Inno Setup 6.2.2，下载校验 SHA256 和 Authenticode 签名后提取到忽略的 `.build-win7` 目录；不增加应用运行依赖。若当前绿色包已完成验证，可追加 `-SkipPortableBuild`。输出 EXE 和对应 SHA256 文件位于 `release`。
@@ -47,7 +47,7 @@ For physical instruments, obtain and install the official 64-bit OceanDirect SDK
 
 OceanLab checks `OCEANDIRECT_HOME`, `C:\OceanDirect`, and common installation locations. You can also select the SDK root from the lower-right corner of the application. Simulation mode remains available without OceanDirect.
 
-## 2.1.5 操作与性能更新
+## 2.2.0 操作与性能更新
 
 - 采集页把积分时间和扫描平均放在一起。悬停预设可查看参数、变量和保存位置。采集与处理页分别标明当前帧的实际参数、采集时间和下次采集设置，参数不同时高亮提示。
 - 采集页随变量和编号更新文件名预览，时间后缀使用占位文字，重名编号在写入时确定。保存并复验后显示实际文件名。悬停可查看完整信息，点击“打开目录”进入设定目录，未设置时打开本预设最近一次成功保存的目录。

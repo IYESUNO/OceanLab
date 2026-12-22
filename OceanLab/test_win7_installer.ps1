@@ -1,6 +1,6 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.1.5',
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '2.1.4'
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.2.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$PreviousVersion = '2.1.2'
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
