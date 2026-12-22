@@ -9,6 +9,10 @@
 AppId={#AppIdOverride}
 AppName=OceanLab (Win7)
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}.0
+VersionInfoProductTextVersion={#AppVersion}
 AppPublisher=OceanLab
 DefaultDirName={localappdata}\Programs\OceanLab-Win7
 UsePreviousAppDir=yes

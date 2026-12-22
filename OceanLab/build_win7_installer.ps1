@@ -48,6 +48,13 @@ $Script = Join-Path $Work 'oceanlab_win7.iss'
 & $Compiler '/Q' "/DAppVersion=$Version" "/DPayloadDir=$Payload" "/DReleaseDir=$ReleaseRoot" "/DProjectDir=$PSScriptRoot" $Script
 if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 $Installer = Join-Path $ReleaseRoot "OceanLab-$Version-win7-x64-setup.exe"
+$Info = (Get-Item -LiteralPath $Installer).VersionInfo
+$FileNumber = '{0}.{1}.{2}.{3}' -f $Info.FileMajorPart, $Info.FileMinorPart, $Info.FileBuildPart, $Info.FilePrivatePart
+$ProductNumber = '{0}.{1}.{2}.{3}' -f $Info.ProductMajorPart, $Info.ProductMinorPart, $Info.ProductBuildPart, $Info.ProductPrivatePart
+if ($Info.FileVersion.Trim() -ne $Version -or $Info.ProductVersion.Trim() -ne $Version -or
+    $FileNumber -ne "$Version.0" -or $ProductNumber -ne "$Version.0") {
+    throw 'Installer version resources do not match the requested version.'
+}
 $Hash = (Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath (Join-Path $ReleaseRoot "OceanLab-$Version-win7-x64-setup.sha256.txt") -Value "$Hash  $([IO.Path]::GetFileName($Installer))" -Encoding ascii
 Get-Item -LiteralPath $Installer
