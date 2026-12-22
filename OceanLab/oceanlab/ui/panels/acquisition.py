@@ -5,7 +5,6 @@ from ..widgets import LargeCheckbutton
 
 
 def build_acquisition_workspace(app, parent) -> None:
-    app.ttk.Label(parent, text="运行控制", style="Section.TLabel").pack(anchor="w", pady=(0, 8))
     run_row = app.ttk.Frame(parent, style="Card.TFrame")
     run_row.pack(fill="x")
     for column, weight in enumerate((1, 3, 2)):
@@ -21,10 +20,10 @@ def build_acquisition_workspace(app, parent) -> None:
     app.single_button.grid(row=0, column=1, sticky="ew", padx=6)
     app.stop_button = app.ttk.Button(run_row, text="暂停", style="Stop.TButton", command=app.stop_acquisition)
     app.stop_button.grid(row=0, column=2, sticky="ew")
-    app.run_state_label = app.ttk.Label(parent, textvariable=app.run_state_var, style="RunIdle.TLabel")
-    app.run_state_label.pack(anchor="w", pady=(7, 5))
     progress_row = app.ttk.Frame(parent, style="Card.TFrame")
-    progress_row.pack(fill="x", pady=(0, 12))
+    progress_row.pack(fill="x", pady=(4, 5))
+    app.run_state_label = app.ttk.Label(progress_row, textvariable=app.run_state_var, style="RunIdle.TLabel")
+    app.run_state_label.pack(side="left", padx=(0, 10))
     app.acquisition_progress = app.ttk.Progressbar(
         progress_row,
         variable=app.single_progress_var,
@@ -51,10 +50,10 @@ def build_acquisition_workspace(app, parent) -> None:
         width=2,
     )
 
-    app.ttk.Separator(parent).pack(fill="x", pady=(0, 12))
+    app.ttk.Separator(parent).pack(fill="x", pady=(0, 5))
     common_header = app.ttk.Frame(parent, style="Card.TFrame")
     app.common_parameter_header = common_header
-    common_header.pack(fill="x", pady=(0, 7))
+    common_header.pack(fill="x", pady=(0, 3))
     app.ttk.Label(common_header, text="常用采集参数", style="Section.TLabel").pack(side="left")
     preset_header = app.ttk.Frame(common_header, style="Card.TFrame")
     app.acquisition_preset_header = preset_header
@@ -72,14 +71,14 @@ def build_acquisition_workspace(app, parent) -> None:
     app.integration_spin.bind("<FocusOut>", app.confirm_integration_preset_edit)
     app.averages_spin = app.stepper_field(
         parent,
-        "扫描平均次数",
+        "扫描平均",
         app.averages_var,
         app.adjust_averages,
         suffix="次",
     )
 
     advanced_container = app.ttk.Frame(parent, style="Card.TFrame")
-    advanced_container.pack(fill="x", pady=(5, 7))
+    advanced_container.pack(fill="x", pady=(4, 0))
     app.advanced_toggle_button = app.ttk.Button(
         advanced_container,
         text="展开高级采集选项",

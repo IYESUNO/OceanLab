@@ -41,7 +41,7 @@ from ..application.pl_results import PlResultService, turbo_color
 from ..application.spectrum_service import SpectrumService
 from ..domain.models import AcquisitionRequest, BaselineSet, DeviceInfo, SpectrumContext, SpectrumFrame
 from ..domain.processing import ProcessingMode
-from ..domain.result_processing import PHOTON_ENERGY_EV_NM, calculate_tauc_values, normalize_peak, photon_energy_ev
+from ..domain.result_processing import PHOTON_ENERGY_EV_NM, calculate_tauc_values, normalize_peak
 from ..domain.results import PlotSeries
 from ..ports.exporter import CurveExportRequest, ExportRequest, SpectrumExporter
 from ..ports.preferences import PreferencesRepository
@@ -62,6 +62,9 @@ from .widgets import LargeCheckbutton, LargeRadiobutton
 from .signal_offset_dialog import SignalOffsetDialog
 from .tauc_modes import TAUC_DIRECT, TAUC_INDIRECT, TAUC_OPTIONS, normalize_tauc_mode, tauc_exponent, tauc_label
 from .history_widgets import EllipsisLabel
+from .live_info import LiveInfo
+from .import_progress import load_with_progress
+from .reference_view import describe_bg, processing_feedback
 from .history_icons import HistoryIconButton
 from ..domain.signal_offset import assess_signal
 
@@ -117,10 +120,7 @@ class OceanLabApp:
         self.device_info: DeviceInfo | None = None
         self.wavelengths: list[float] = []
         self.raw_spectrum: list[float] = []
-        self.reference_spectrum: list[float] | None = None
         self.frame_context: SpectrumContext | None = None
-        self.reference_context: SpectrumContext | None = None
-        self.reference_timestamp: float | None = None
         self.spectrum_service = SpectrumService()
         self.last_timestamp: float | None = None
         self.frame_times: list[float] = []
@@ -365,6 +365,7 @@ class OceanLabApp:
         self.ab_result_status_var = tk.StringVar(value="请选择样品信号和 BG 参考")
         self.ab_offset_status_var = tk.StringVar(value="未应用信号偏移")
         self.ab_offset_dialog = None
+        self._offset_status_key = None
         self.base_name_var = tk.StringVar(value=base_name_text)
         self.share_variable_name_var = tk.BooleanVar(value=share_variable_name)
         self.shared_base_name = shared_base_name_text
@@ -377,11 +378,16 @@ class OceanLabApp:
         self.sequence_digits_var = tk.StringVar(value=str(sequence_digits))
         self.save_button_text_var = tk.StringVar(value="保存 CSV" if save_format == SAVE_FORMAT_CSV else "保存 TXT")
         self.save_context_var = tk.StringVar(value="")
+        self.live_info = LiveInfo(self)
         self._syncing_settings = False
         self.controls_enabled = False
 
         self.configure_style()
         self.build_ui()
+        for variable in (self.integration_var, self.integration_unit_var, self.averages_var,
+                         self.interval_var, self.boxcar_var, self.trigger_mode_var, self.electric_dark_var,
+                         self.nonlinearity_var, self.light_source_var, self.settings_state_var):
+            variable.trace_add("write", self.live_info.schedule)
         for variable in (self.integration_var, self.averages_var, self.interval_var, self.boxcar_var, self.trigger_mode_var):
             variable.trace_add("write", self.on_setting_changed)
         for variable in (
@@ -768,6 +774,7 @@ class OceanLabApp:
         style.configure("RunIdle.TLabel", background="#ffffff", foreground="#526174", font=("Microsoft YaHei UI", 9))
         style.configure("RunActive.TLabel", background="#ffffff", foreground="#176b3a", font=("Microsoft YaHei UI", 9, "bold"))
         style.configure("RunPending.TLabel", background="#ffffff", foreground="#0f6cbd", font=("Microsoft YaHei UI", 9, "bold"))
+        style.configure("NextChanged.TLabel", background="#fff4ce", foreground="#8a4b08", font=("Microsoft YaHei UI", 9, "bold"))
         style.configure("RunError.TLabel", background="#ffffff", foreground="#b42318", font=("Microsoft YaHei UI", 9, "bold"))
         style.configure(
             "Acquisition.Horizontal.TProgressbar",
@@ -807,7 +814,7 @@ class OceanLabApp:
         main = self.ttk.Frame(body, style="Card.TFrame", padding=panel_padding)
         main.pack(side="left", fill="both", expand=True)
 
-        save_padding = (8, 4, 8, 7) if self.compact_layout else (14, 8, 14, 12)
+        save_padding = (8, 2, 8, 4) if self.compact_layout else (14, 4, 14, 7)
         sidebar_save_panel = self.ttk.Frame(sidebar, style="Card.TFrame", padding=save_padding)
         sidebar_save_panel.pack(side="bottom", fill="x", padx=1, pady=(0, 1))
         self.sidebar_save_panel = sidebar_save_panel
@@ -839,7 +846,7 @@ class OceanLabApp:
         acquisition_canvas.configure(yscrollcommand=update_acquisition_scrollbar)
         acquisition_scrollbar.pack(side="right", fill="y")
         acquisition_canvas.pack(side="left", fill="both", expand=True)
-        acquisition_tab = self.ttk.Frame(acquisition_canvas, style="Card.TFrame", padding=page_padding)
+        acquisition_tab = self.ttk.Frame(acquisition_canvas, style="Card.TFrame", padding=(page_padding, 6))
         acquisition_window = acquisition_canvas.create_window((0, 0), window=acquisition_tab, anchor="nw")
         acquisition_tab.bind(
             "<Configure>",
@@ -851,7 +858,7 @@ class OceanLabApp:
         )
 
         def scroll_acquisition(event) -> None:
-            if not self.advanced_expanded:
+            if not self.advanced_expanded and not acquisition_scrollbar.winfo_manager():
                 return "break"
             acquisition_canvas.yview_scroll(int(-event.delta / 120), "units")
             return "break"
@@ -887,9 +894,9 @@ class OceanLabApp:
 
         save_controls = sidebar_save_panel
         self.save_controls = save_controls
-        self.ttk.Separator(save_controls).pack(fill="x", pady=(0, 9))
+        self.ttk.Separator(save_controls).pack(fill="x", pady=(0, 3))
         name_labels = self.ttk.Frame(save_controls, style="Card.TFrame")
-        name_labels.pack(fill="x", pady=(0, 5))
+        name_labels.pack(fill="x", pady=(0, 2))
         self.ttk.Label(name_labels, text="当前变量", style="Card.TLabel").pack(side="left")
         shared_variable_check = LargeCheckbutton(
             name_labels,
@@ -909,11 +916,11 @@ class OceanLabApp:
         self.shared_variable_box_outline = shared_variable_check.box_outline
         self.shared_variable_box_check = shared_variable_check.box_check
         self.shared_variable_text = shared_variable_check.text_label
-        self.ttk.Label(name_labels, text="末尾编号", style="Card.TLabel").pack(side="right", padx=(0, 7))
+        self.ttk.Label(name_labels, text="编号", style="Card.TLabel").pack(side="right", padx=(0, 7))
         base_name_shell = self.tk.Frame(
             save_controls,
             width=1,
-            height=40 if self.compact_layout else 54,
+            height=40,
             background="#ffffff",
             borderwidth=0,
             highlightthickness=1,
@@ -987,8 +994,9 @@ class OceanLabApp:
         self.position_entry.bind("<Up>", lambda _event: (self.adjust_position_number(1), "break")[1])
         self.position_entry.bind("<Down>", lambda _event: (self.adjust_position_number(-1), "break")[1])
 
+        self.live_info.build_filename(save_controls)
         save_button_row = self.ttk.Frame(save_controls, style="Card.TFrame")
-        save_button_row.pack(fill="x", pady=(7, 0))
+        save_button_row.pack(fill="x", pady=(4, 0))
         save_button_row.columnconfigure(0, weight=0)
         save_button_row.columnconfigure(1, weight=1)
         self.save_settings_button = self.ttk.Button(
@@ -1005,12 +1013,7 @@ class OceanLabApp:
             command=self.save_csv,
         )
         self.save_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self.ttk.Label(
-            save_controls,
-            textvariable=self.save_context_var,
-            style="Hint.TLabel",
-            wraplength=500,
-        ).pack(anchor="w", fill="x", pady=(5, 0))
+        self.live_info.build_folder_button(save_button_row)
 
         toolbar = self.ttk.Frame(main, style="Card.TFrame")
         self.plot_toolbar = toolbar
@@ -1117,6 +1120,7 @@ class OceanLabApp:
             anchor="w",
         )
         self.saturation_label.pack(side="left", padx=(2 if self.compact_layout else 3, 0))
+        self.live_info.build_frame_bar(main)
         self.single_history_warning_label = self.ttk.Label(
             main,
             textvariable=self.single_history_warning_var,
@@ -1253,6 +1257,7 @@ class OceanLabApp:
             )
         workspace = self.current_workspace()
         self._active_workspace = workspace
+        self.live_info.show_workspace(workspace)
         self.plot.crosshair_drag_preview_enabled = workspace != "采集"
         bounds = self.workspace_view_bounds.get(workspace, (None, None, None, None))
         self.plot.x_min, self.plot.x_max, self.plot.y_min, self.plot.y_max = bounds
@@ -1288,10 +1293,10 @@ class OceanLabApp:
             )
         else:
             self.sidebar_save_panel.pack_forget()
-        self.save_context_var.set("")
 
     def update_import_selection_styles(self) -> None:
         if hasattr(self, "pl_open_button"):
+            self.pl_preview_button.configure(state="normal" if self.pl_result_service.background else "disabled")
             self.pl_open_button.configure(
                 style="Selected.History.TButton" if self.pl_result_service.entries else "Primary.History.TButton"
             )
@@ -1299,6 +1304,7 @@ class OceanLabApp:
                 style="Selected.History.TButton" if self.pl_result_service.background is not None else "History.TButton"
             )
         if hasattr(self, "ab_samples_button"):
+            self.ab_preview_button.configure(state="normal" if self.historical_absorbance_service.reference else "disabled")
             self.ab_samples_button.configure(
                 style="Selected.History.TButton" if self.historical_absorbance_service.current_group.entries else "Primary.History.TButton"
             )
@@ -1322,7 +1328,9 @@ class OceanLabApp:
         )
         if not selected:
             return
-        result = self.pl_result_service.load_many(Path(path) for path in selected)
+        result = load_with_progress(self, selected, self.pl_result_service.load_many)
+        if result is None:
+            return
         self.pl_active_var.set(self.pl_result_service.active_id or "")
         self.rebuild_pl_file_list()
         parts = [f"已加入 {result.added} 个文件"]
@@ -1344,7 +1352,7 @@ class OceanLabApp:
         from tkinter import filedialog, messagebox
 
         selected = filedialog.askopenfilename(
-            title="选择 Si 基底 BG 文件",
+            title="选择 PL 背景文件",
             filetypes=(("光谱文件", "*.csv *.txt"), ("CSV 文件", "*.csv"), ("TXT 文件", "*.txt")),
             parent=self.root,
         )
@@ -1518,7 +1526,8 @@ class OceanLabApp:
         self.refresh_plot()
 
     def on_pl_display_changed(self, _event=None) -> None:
-        self.plot.y_min = self.plot.y_max = None
+        if (self.plot.y_label == "归一化强度") != self.pl_normalize_var.get():
+            self.plot.y_min = self.plot.y_max = None
         self.update_pl_row_colors()
         self.refresh_plot()
 
@@ -1535,10 +1544,15 @@ class OceanLabApp:
 
     def update_ab_offset_status(self) -> None:
         service = self.historical_absorbance_service
+        signals = service.group_signals()
+        key = (service.current_group_id, tuple(signals), tuple(service.current_group.offsets.items()))
+        if self._offset_status_key == key:
+            return
+        self._offset_status_key = key
         descriptions = []
         suspected = []
         platforms = []
-        for key, name, spectrum in service.group_signals():
+        for key, name, spectrum in signals:
             info = assess_signal(spectrum.raw)
             if info.plateau is not None:
                 platforms.append(f'{name} 原平台 {info.plateau:.4f} counts（{info.plateau_points} 点）')
@@ -1639,7 +1653,9 @@ class OceanLabApp:
 
         service = self.historical_absorbance_service
         paths = tuple(entry.spectrum.source_path for entry in service.current_group.entries)
-        result = service.load_samples(paths, reload=True)
+        result = load_with_progress(self, paths, service.load_samples, reload=True)
+        if result is None:
+            return
         if result.errors:
             messagebox.showwarning(
                 "部分样品未更新（保留原数据）",
@@ -1658,7 +1674,9 @@ class OceanLabApp:
         )
         if not selected:
             return
-        result = self.historical_absorbance_service.load_samples(Path(path) for path in selected)
+        result = load_with_progress(self, selected, self.historical_absorbance_service.load_samples)
+        if result is None:
+            return
         self.ab_active_var.set(self.historical_absorbance_service.active_id or "")
         if result.errors:
             messagebox.showwarning(
@@ -2112,8 +2130,6 @@ class OceanLabApp:
 
     def numeric_stepper_control(self, parent, variable, adjust_command, width: int = 124, height: int = 48):
         """Build the shared large numeric entry and two-button stepper."""
-        if self.compact_layout and height == 48:
-            height = 32
         shell = self.tk.Frame(
             parent,
             width=width,
@@ -2176,33 +2192,19 @@ class OceanLabApp:
         unit_variable=None,
     ):
         row = self.ttk.Frame(parent, style="Card.TFrame")
-        if self.compact_layout:
-            row.pack(fill="x", pady=(3, 5))
-            row.columnconfigure(0, minsize=112)
-            self.ttk.Label(row, text=label, style="Card.TLabel").grid(row=0, column=0, sticky="w")
-            editor_row = self.ttk.Frame(row, style="Card.TFrame")
-            editor_row.grid(row=0, column=1, sticky="w", padx=(8, 0))
-        else:
-            row.pack(fill="x", pady=(4, 7))
-            header = self.ttk.Frame(row, style="Card.TFrame")
-            header.pack(fill="x")
-            self.ttk.Label(header, text=label, style="Card.TLabel").pack(side="left")
-            editor_row = self.ttk.Frame(row, style="Card.TFrame")
-            editor_row.pack(anchor="w", padx=(64, 0), pady=(5, 0))
-
+        row.pack(fill="x", pady=2)
+        editor_row = self.ttk.Frame(row, style="Card.TFrame")
+        editor_row.pack(anchor="w", padx=(64, 0))
+        caption = self.ttk.Label(row, text=label, style="Hint.TLabel")
+        if caption.winfo_reqwidth() > 62:
+            caption.configure(text=label[:2] if unit_variable is not None else "平均")
+        caption.place(x=0, rely=0.5, anchor="w")
+        self.attach_tooltip(caption, "积分时间" if unit_variable is not None else "扫描平均次数")
         shell, entry, plus_button, minus_button = self.numeric_stepper_control(
-            editor_row,
-            variable,
-            adjust_command,
-            height=32 if self.compact_layout else 54,
+            editor_row, variable, adjust_command,
         )
         shell.pack(side="left", padx=(0, 4))
-        unit_cell = self.ttk.Frame(
-            editor_row,
-            width=72,
-            height=32 if self.compact_layout else 54,
-            style="Card.TFrame",
-        )
+        unit_cell = self.ttk.Frame(editor_row, width=72, height=48, style="Card.TFrame")
         unit_cell.pack(side="left", fill="y")
         unit_cell.grid_propagate(False)
         unit_cell.columnconfigure(0, weight=1)
@@ -2273,6 +2275,7 @@ class OceanLabApp:
                 takefocus=True,
             )
             button.pack(fill="both", expand=True)
+            self.attach_tooltip(button, lambda i=index: self.live_info.preset_hint(i))
             self.integration_preset_buttons.append(button)
         self.refresh_preset_segments()
 
@@ -2288,13 +2291,15 @@ class OceanLabApp:
 
     def set_controls(self, enabled: bool) -> None:
         self.controls_enabled = enabled
+        self.live_info.schedule()
         state = "normal" if enabled else "disabled"
         for widget in (
             self.processing_reference_button,
-            self.processing_clear_baselines_button,
+            self.processing_reference_file_button,
             self.range_button,
         ):
             widget.configure(state=state)
+        self.update_baseline_state()
         self.mode_combo.configure(state="readonly" if enabled else "disabled")
         self.update_advanced_control_states()
         self.update_acquisition_buttons()
@@ -2601,23 +2606,18 @@ class OceanLabApp:
         if snapshot is None:
             self.raw_spectrum = []
             self.frame_context = None
+            self.spectrum_service.current = None
             self.last_timestamp = None
             self._displayed_single_capture_id = None
             self.refresh_save_verification_state()
             self.refresh_plot()
             return
 
-        cleared = list(self.spectrum_service.accept(snapshot.frame))
+        self.accept_processing_frame(snapshot.frame)
         self.raw_spectrum = list(snapshot.frame.values)
         self.frame_context = snapshot.frame.context
         self.last_timestamp = snapshot.frame.timestamp
         self._displayed_single_capture_id = snapshot.capture_id
-        if self.spectrum_service.baselines.reference is None:
-            self.reference_spectrum = None
-            self.reference_context = None
-            self.reference_timestamp = None
-        if cleared:
-            self.update_baseline_state()
         if preset_index in self.single_capture_candidates:
             self.mark_save_pending()
         else:
@@ -3076,10 +3076,7 @@ class OceanLabApp:
         self.device_info = info
         self.wavelengths = list(simulated.wavelengths)
         self.raw_spectrum = []
-        self.reference_spectrum = None
         self.frame_context = None
-        self.reference_context = None
-        self.reference_timestamp = None
         self.spectrum_service = SpectrumService()
         self.mode_var.set("原始强度")
         self.last_timestamp = None
@@ -3119,10 +3116,7 @@ class OceanLabApp:
         self.device_info = None
         self.wavelengths = []
         self.raw_spectrum = []
-        self.reference_spectrum = None
         self.frame_context = None
-        self.reference_context = None
-        self.reference_timestamp = None
         self.spectrum_service = SpectrumService()
         self.mode_var.set("原始强度")
         self.last_timestamp = None
@@ -3357,7 +3351,7 @@ class OceanLabApp:
 
         completes_single = self.single_in_progress
         frame = SpectrumFrame(tuple(spectrum), timestamp, context)
-        cleared = list(self.spectrum_service.accept(frame))
+        cleared = self.accept_processing_frame(frame)
         self.raw_spectrum = list(spectrum)
         self.frame_context = context
         if completes_single:
@@ -3365,20 +3359,18 @@ class OceanLabApp:
         else:
             self._displayed_single_capture_id = None
             self._show_single_capture_history = False
-        if self.spectrum_service.baselines.reference is None:
-            self.reference_spectrum = None
-            self.reference_context = None
-            self.reference_timestamp = None
-        self.mark_save_pending()
+        if self.save_verified:
+            self.mark_save_pending()
         self.last_timestamp = timestamp
         self.frame_times.append(time.monotonic())
         self.frame_times = self.frame_times[-20:]
-        self.refresh_plot()
-        if cleared:
-            self.update_baseline_state()
-            self.status_var.set(f"采集配置已变化，已自动清除{'和'.join(cleared)}")
+        # Independent live state continues advancing behind the history workspaces.
+        if self.current_workspace() in ("采集", "处理"):
+            self.refresh_plot()
         if completes_single:
             self.finish_single_acquisition(success=True)
+        if cleared:
+            self.status_var.set(f"采集配置不匹配，已自动清除{'和'.join(cleared)}")
 
     def start_acquisition(self) -> None:
         if self.connected and not self.connection_pending and not self.acquiring and not self.single_in_progress and not self.acquisition_pending:
@@ -3516,15 +3508,54 @@ class OceanLabApp:
         if not self.simulation_mode and self.connected:
             self.apply_settings()
 
+    @property
+    def reference_spectrum(self) -> list[float] | None:
+        reference = self.spectrum_service.baselines.reference
+        return list(reference.values) if reference else None
+
+    @property
+    def reference_context(self) -> SpectrumContext | None:
+        reference = self.spectrum_service.baselines.reference
+        return reference.context if reference else None
+
+    @property
+    def reference_timestamp(self) -> float | None:
+        reference = self.spectrum_service.baselines.reference
+        return reference.timestamp if reference and self.spectrum_service.reference_file is None else None
+
+    def accept_processing_frame(self, frame: SpectrumFrame) -> tuple[str, ...]:
+        previous = self.spectrum_service.baselines.reference
+        cleared = self.spectrum_service.accept(frame, self.wavelengths)
+        if cleared or previous is not self.spectrum_service.baselines.reference:
+            self.update_baseline_state()
+        return cleared
+
+    def select_processing_reference_file(self) -> None:
+        from tkinter import filedialog, messagebox
+
+        selected = filedialog.askopenfilename(
+            parent=self.root, title="选择实时处理的 BG 参考文件",
+            filetypes=(("光谱文件", "*.csv *.txt"), ("CSV 文件", "*.csv"), ("TXT 文件", "*.txt")),
+        )
+        if not selected:
+            return
+        try:
+            spectrum = self.spectrum_importer.load(Path(selected))
+            self.spectrum_service.set_reference_file(spectrum, self.wavelengths)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("无法使用 BG 参考文件", str(exc), parent=self.root)
+            return
+        self.mark_save_pending()
+        self.status_var.set(f"已选择 BG 参考文件：{spectrum.source_path.name}")
+        self.update_baseline_state()
+        self.refresh_plot()
+
     def capture_reference(self) -> None:
         from tkinter import messagebox
 
         if not self.raw_spectrum or self.frame_context is None:
             messagebox.showwarning("没有数据", "请先采集一帧光谱。")
             return
-        self.reference_spectrum = self.raw_spectrum.copy()
-        self.reference_context = self.frame_context
-        self.reference_timestamp = self.last_timestamp
         self.spectrum_service.capture_reference()
         self.mark_save_pending()
         self.status_var.set("已记录参考谱")
@@ -3532,9 +3563,6 @@ class OceanLabApp:
         self.refresh_plot()
 
     def clear_baselines(self) -> None:
-        self.reference_spectrum = None
-        self.reference_context = None
-        self.reference_timestamp = None
         self.spectrum_service.clear_baselines()
         self.mark_save_pending()
         self.status_var.set("已清除参考谱")
@@ -3542,14 +3570,28 @@ class OceanLabApp:
         self.refresh_plot()
 
     def update_baseline_state(self) -> None:
-        reference_recorded = self.reference_spectrum is not None
-        self.baseline_state_var.set("参考谱：已记录" if reference_recorded else "参考谱：未记录")
+        reference_recorded = self.spectrum_service.baselines.reference is not None
+        source = self.spectrum_service.reference_file
+        summary, self.bg_details = describe_bg(self)
+        self.bg_info_var.set(summary)
+        available = self.controls_enabled and (source is not None or reference_recorded)
+        for button in (self.processing_clear_baselines_button, self.processing_preview_button):
+            button.configure(state="normal" if available else "disabled")
+        if source:
+            prefix = "BG 文件" if reference_recorded else "等待采集验证 BG"
+            self.baseline_state_var.set(f"{prefix}：{source.source_path.name}")
+        else:
+            self.baseline_state_var.set("参考谱：已记录" if reference_recorded else "参考谱：未记录")
         if hasattr(self, "baseline_state_label"):
             self.baseline_state_label.configure(
                 style="BaselineReady.TLabel" if reference_recorded else "BaselineEmpty.TLabel"
             )
             self.processing_reference_button.configure(
-                style="Selected.TButton" if reference_recorded else "TButton"
+                style="Selected.TButton" if reference_recorded and not source else "TButton"
+            )
+            self.processing_reference_file_button.configure(
+                text="更换 BG 文件…" if source else "选择 BG 文件…",
+                style="Selected.TButton" if source else "TButton",
             )
 
     def processed_spectrum(self) -> tuple[list[float], str]:
@@ -3603,12 +3645,17 @@ class OceanLabApp:
             return
         workspace = self.current_workspace()
         historical = False
+        if workspace in ("采集", "处理"):
+            self.live_info.frame_changed()
         if workspace == "PL荧光":
             self.plot.set_empty_message("尚未载入 PL 文件", "点击左侧“选择 PL 文件”，可一次选择多个 CSV/TXT")
             result = self.pl_result_service.build_plot(
                 bool(self.pl_normalize_var.get()),
                 bool(self.pl_turbo_var.get()),
             )
+            active_id = self.pl_result_service.active_id or ""
+            if self.pl_active_var.get() != active_id:
+                self.pl_active_var.set(active_id)
             label = "归一化强度" if self.pl_normalize_var.get() else "强度 (counts)"
             self.plot.set_series(list(result.series), label, "波长 (nm)", self.preferred_plot_y_bounds(label))
             historical = True
@@ -3623,28 +3670,14 @@ class OceanLabApp:
             mode = self.ab_mode_var.get()
             exponent = tauc_exponent(mode)
             tauc = exponent is not None
+            energy_axis = self.ab_x_axis_var.get() == "光子能量 (eV)"
             result = self.historical_absorbance_service.build_plot(
-                mode != "透过率 (%)", tauc=tauc, tauc_exponent=exponent if tauc else 2.0)
+                mode != "透过率 (%)", tauc=tauc, tauc_exponent=exponent if tauc else 2.0,
+                energy_axis=energy_axis)
             self.ab_active_var.set(self.historical_absorbance_service.active_id or "")
             label = tauc_label(exponent) if tauc else mode
-            series = list(result.series)
-            x_label = "波长 (nm)"
-            if self.ab_x_axis_var.get() == "光子能量 (eV)":
-                energy_series: list[PlotSeries] = []
-                for item in series:
-                    points: list[tuple[float, float]] = []
-                    for wavelength, value in zip(item.wavelengths, item.values):
-                        energy = photon_energy_ev(wavelength)
-                        if math.isfinite(energy):
-                            points.append((energy, value))
-                    points.sort()
-                    energy_series.append(replace(
-                        item,
-                        wavelengths=tuple(point[0] for point in points),
-                        values=tuple(point[1] for point in points),
-                    ))
-                series = energy_series
-                x_label = "光子能量 (eV)"
+            series = result.series
+            x_label = "光子能量 (eV)" if energy_axis else "波长 (nm)"
             self.plot.set_series(series, label, x_label)
             historical = True
             displayed = sum(any(math.isfinite(value) for value in item.values) for item in result.series)
@@ -3685,16 +3718,25 @@ class OceanLabApp:
                     self.preferred_plot_y_bounds("强度 (counts)"),
                 )
             else:
-                self.plot.set_empty_message("等待光谱数据", "连接仪器或进入模拟模式，然后开始连续采集或执行单次采集")
                 values, label = self.processed_spectrum()
+                if workspace == "处理":
+                    title, hint, invalid = processing_feedback(self, values)
+                    self.plot.set_empty_message(title, hint)
+                    if self.invalid_points_var.get() != invalid:
+                        self.invalid_points_var.set(invalid)
+                else:
+                    self.plot.set_empty_message("等待光谱数据", "连接仪器或进入模拟模式，然后开始连续采集或执行单次采集")
                 x_values, x_label, _x_unit = self.plot_x_values()
+                metadata = self.curve_context_metadata(self.frame_context, self.last_timestamp)
+                if workspace == "处理" and self.spectrum_service.reference_file:
+                    metadata += (("Reference file", self.spectrum_service.reference_file.source_path.name),)
                 self.plot.set_data(
                     x_values,
                     values,
                     label,
                     x_label,
                     self.preferred_plot_y_bounds(label),
-                    metadata=self.curve_context_metadata(self.frame_context, self.last_timestamp),
+                    metadata=metadata,
                 )
         self.refresh_curve_save_state()
         self.update_single_history_warning(workspace)
@@ -3824,9 +3866,15 @@ class OceanLabApp:
         averages: str | None = None,
         position: str | None = None,
     ) -> str:
-        """Compose fixed/variable name segments and expand live acquisition placeholders."""
-        value_text = integration_value if integration_value is not None else self.integration_var.get()
+        """Use the displayed frame for exposure tokens, even when the next preset is edited."""
         unit_text = integration_unit if integration_unit is not None else self.integration_unit_var.get()
+        context = self.frame_context
+        if integration_value is None and context is not None:
+            divisor = 1_000_000 if unit_text == "s" else 1000
+            integration_value = self.decimal_text(Decimal(context.integration_us) / divisor)
+        if averages is None and context is not None:
+            averages = str(context.averages)
+        value_text = integration_value if integration_value is not None else self.integration_var.get()
         averages_text = averages if averages is not None else self.averages_var.get()
         position_text = position if position is not None else self.position_var.get()
         try:
@@ -3857,9 +3905,10 @@ class OceanLabApp:
         variable_segment = self.base_name_var.get() if variable is None else variable
         suffix_segment = self.name_suffix_var.get() if name_suffix is None else name_suffix
         # The position number belongs to the variable itself (for example
-        # ``sample01``), even when an older saved suffix still contains the
+        # ``sample-No01``), even when an older saved suffix still contains the
         # legacy {number}/{position} placeholder.
-        variable_segment = f"{str(variable_segment).strip()}{clean_position}"
+        number_segment = f"No{clean_position}" if clean_position else ""
+        variable_segment = "-".join(part for part in (str(variable_segment).strip(), number_segment) if part)
         raw_segments = (prefix_segment, variable_segment, suffix_segment)
         segments: list[str] = []
         for segment in raw_segments:
@@ -3884,6 +3933,7 @@ class OceanLabApp:
         sequence_digits: int | None = None,
         sequence: int | None = None,
         timestamp: datetime | None = None,
+        preview: bool = False,
     ) -> str:
         base = self.sanitize_base_name(base_name) if base_name is not None else self.compose_save_base_name()
         file_format = save_format or self.save_format_var.get()
@@ -3894,6 +3944,9 @@ class OceanLabApp:
             digits = sequence_digits if sequence_digits is not None else int(self.sequence_digits_var.get())
             number = sequence if sequence is not None else self.save_sequence
             suffix_text = str(max(1, number)).zfill(max(1, min(9, digits)))
+        elif preview:
+            suffix_text = (f"{self.save_instrument_token()}_时-分-秒-毫秒"
+                           if file_format == SAVE_FORMAT_TXT else "日期_时间_毫秒")
         else:
             current = timestamp or datetime.now()
             if file_format == SAVE_FORMAT_TXT:
@@ -3908,8 +3961,10 @@ class OceanLabApp:
 
     def refresh_save_verification_state(self) -> None:
         """Restore the independent saved-state color for the active preset."""
+        self.live_info.schedule()
         self.save_verified = bool(
             self.preset_save_verified.get(self._active_integration_preset, False)
+            and self.live_info.matches_saved_frame(self._active_integration_preset)
         )
         if hasattr(self, "save_button"):
             self.save_button.configure(
@@ -4032,7 +4087,7 @@ class OceanLabApp:
         self.save_name_default_button.grid(row=2, column=3, sticky="e", padx=(8, 0), pady=5)
         self.ttk.Label(
             name_box,
-            text="可使用 {integration}、{averages} 和 {number}；例如 100ms、3times、02。",
+            text="可使用 {integration}、{averages} 和 {number}；例如 100ms、3times、No02。",
             style="Hint.TLabel",
         ).grid(row=3, column=0, columnspan=4, sticky="w", pady=(2, 6))
         self.ttk.Label(name_box, text="文件后缀", style="Card.TLabel").grid(row=4, column=0, sticky="w", padx=(0, 12), pady=5)
@@ -4313,22 +4368,62 @@ class OceanLabApp:
             self.status_var.set(f"曲线保存失败；已完成 {len(saved)}/{len(curves)} 个文件")
             messagebox.showerror("保存失败", f"{exc}\n\n已完成 {len(saved)}/{len(curves)} 个文件。", parent=self.root)
 
+    def acquisition_export_request(self, frame: SpectrumFrame, base_name: str, filename: str) -> ExportRequest:
+        """Snapshot every column and header before a native dialog can dispatch Tk events."""
+        context = frame.context
+        reference_frame = self.spectrum_service.baselines.reference
+        reference_file = self.spectrum_service.reference_file
+        metadata = {
+            "base_name": base_name,
+            "model": self.device_info.model if self.device_info else "",
+            "serial": context.serial,
+            "source": context.source,
+            "integration_ms": self.decimal_text(Decimal(context.integration_us) / 1000),
+            "integration_display_unit": self.integration_unit_var.get(),
+            "averages": str(context.averages),
+            "refresh_interval_ms": str(self.applied_settings["interval_ms"]),
+            "boxcar_half_width": str(context.boxcar),
+            "trigger_mode": str(TRIGGER_VALUE_TO_LABEL.get(context.trigger_mode, context.trigger_mode)),
+            "electric_dark_correction": str(context.electric_dark),
+            "nonlinearity_correction": str(context.nonlinearity),
+            "light_source": str(context.light_source),
+            "frame_context_json": json.dumps(context.as_dict(), ensure_ascii=False),
+            "dark_context_json": "",
+            "dark_timestamp": "",
+            "reference_context_json": json.dumps(self.reference_context.as_dict(), ensure_ascii=False) if self.reference_context and not reference_file else "",
+            "reference_timestamp": datetime.fromtimestamp(self.reference_timestamp).isoformat(timespec="milliseconds") if self.reference_timestamp else "",
+            "x_axis_display": self.x_axis_var.get(),
+        }
+        if reference_file:
+            metadata["reference_file"] = reference_file.source_path.name
+            metadata["reference_context_json"] = reference_file.metadata_dict().get("frame_context_json", "")
+        return ExportRequest(
+            path=Path(filename),
+            frame=frame,
+            wavelengths=tuple(self.wavelengths),
+            processed=frame.values,
+            processed_label="强度 (counts)",
+            baselines=BaselineSet(None, reference_frame),
+            metadata=metadata,
+        )
+
     def save_csv(self) -> None:
         from tkinter import filedialog, messagebox
 
         if self.current_workspace() != "采集":
             messagebox.showinfo("仅采集页保存", "保存设置与文件保存只在采集页提供。")
             return
-        if not self.raw_spectrum:
+        frame = self.spectrum_service.current
+        if frame is None or not frame.values:
             messagebox.showwarning("没有数据", "当前没有可保存的光谱。")
             return
-        processed, label = self.processed_spectrum()
-        if not processed:
-            messagebox.showwarning("无法保存", "当前显示方式缺少必要数据，或没有可保存的有限光谱。")
-            return
 
+        preset_index = self._active_integration_preset
+        capture_id = self._displayed_single_capture_id
         base_name = self.compose_save_base_name()
         filename = self.build_save_filename(base_name=base_name)
+        request = self.acquisition_export_request(frame, base_name, filename)
+        sequential = self.save_suffix_var.get() == SAVE_SUFFIX_SEQUENCE
         directory = self.save_directory_var.get().strip()
         path: Path | None = None
         if directory:
@@ -4337,7 +4432,7 @@ class OceanLabApp:
                 messagebox.showerror("保存位置不可用", "保存设置中的目标文件夹不存在，请重新选择。")
                 return
             path = target_directory / filename
-            if self.save_suffix_var.get() == SAVE_SUFFIX_SEQUENCE:
+            if sequential:
                 while path.exists():
                     self.save_sequence += 1
                     path = target_directory / self.build_save_filename(base_name=base_name)
@@ -4365,57 +4460,27 @@ class OceanLabApp:
             path = Path(selected)
 
         path = path.resolve()
-        context = self.frame_context
-        if context is None:
-            messagebox.showerror("保存失败", "当前光谱缺少采集上下文，无法可靠导出。")
-            return
+        same_frame = (
+            self.spectrum_service.current is frame
+            and self._active_integration_preset == preset_index
+            and self._displayed_single_capture_id == capture_id
+            and self.spectrum_service.baselines.reference is request.baselines.reference
+        )
         try:
-            frame = SpectrumFrame(tuple(self.raw_spectrum), self.last_timestamp or time.time(), context)
-            reference_frame = (
-                SpectrumFrame(tuple(self.reference_spectrum), self.reference_timestamp or frame.timestamp, self.reference_context)
-                if self.reference_spectrum is not None and self.reference_context is not None
-                else None
-            )
-            metadata = {
-                "base_name": base_name,
-                "model": self.device_info.model if self.device_info else "",
-                "serial": self.device_info.serial if self.device_info else context.serial,
-                "source": context.source,
-                "integration_ms": f"{context.integration_us / 1000:g}",
-                "integration_display_unit": self.integration_unit_var.get(),
-                "averages": str(context.averages),
-                "refresh_interval_ms": str(self.applied_settings["interval_ms"]),
-                "boxcar_half_width": str(context.boxcar),
-                "trigger_mode": str(TRIGGER_VALUE_TO_LABEL.get(context.trigger_mode, context.trigger_mode)),
-                "electric_dark_correction": str(context.electric_dark),
-                "nonlinearity_correction": str(context.nonlinearity),
-                "light_source": str(context.light_source),
-                "frame_context_json": json.dumps(context.as_dict(), ensure_ascii=False),
-                "dark_context_json": "",
-                "dark_timestamp": "",
-                "reference_context_json": json.dumps(self.reference_context.as_dict(), ensure_ascii=False) if self.reference_context else "",
-                "reference_timestamp": datetime.fromtimestamp(self.reference_timestamp).isoformat(timespec="milliseconds") if self.reference_timestamp else "",
-                "x_axis_display": "波长 (nm)" if self.current_workspace() == "AB吸收" else self.x_axis_var.get(),
-            }
-            result = self.spectrum_exporter.export(ExportRequest(
-                path=path,
-                frame=frame,
-                wavelengths=self.wavelengths,
-                processed=processed,
-                processed_label=label,
-                baselines=BaselineSet(None, reference_frame),
-                metadata=metadata,
-            ))
-            verified_size = result.size
-            if self.save_suffix_var.get() == SAVE_SUFFIX_SEQUENCE:
+            result = self.spectrum_exporter.export(replace(request, path=path))
+            self.live_info.record_save(preset_index, frame, path)
+            if sequential:
                 self.save_sequence += 1
             self.save_preferences()
-            self.mark_save_verified()
-            if self.commit_saved_single_capture(base_name):
-                self.refresh_plot()
-            self.status_var.set(f"已保存并验证：{path}（{verified_size} 字节）")
+            if same_frame:
+                self.mark_save_verified()
+                if self.commit_saved_single_capture(base_name):
+                    self.refresh_plot()
+            status = "已保存并验证" if same_frame else "已保存并验证点击时的光谱，当前光谱已变化"
+            self.status_var.set(f"{status}：{path}（{result.size} 字节）")
         except Exception as exc:
-            self.mark_save_pending()
+            if same_frame:
+                self.mark_save_pending()
             self.status_var.set(f"保存验证失败：{path}")
             messagebox.showerror("保存失败", f"文件未通过保存验证，不会显示为保存成功。\n\n{exc}\n\n目标位置：{path}")
 
@@ -4484,9 +4549,6 @@ class OceanLabApp:
                     self.wavelengths = []
                     self.raw_spectrum = []
                     self.frame_context = None
-                    self.reference_spectrum = None
-                    self.reference_context = None
-                    self.reference_timestamp = None
                     self.spectrum_service = SpectrumService()
                     self.clear_single_capture_history()
                     self.device_var.set("")

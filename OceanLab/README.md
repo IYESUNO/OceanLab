@@ -1,6 +1,6 @@
 # OceanLab Spectroscopy Software — Windows 7 Branch
 
-OceanLab `2.1.2` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
+OceanLab `2.1.5` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
 
 ## Quick Start
 
@@ -18,13 +18,13 @@ python launcher.py --version
 python launcher.py --probe --sdk-home C:\OceanDirect
 ```
 
-For the portable edition, extract the complete ZIP archive and run `OceanLab-2.1.2.exe`. Python is bundled, while OceanDirect is not.
+For the portable edition, extract the complete ZIP archive and run `OceanLab-2.1.5.exe`. Python is bundled, while OceanDirect is not.
 
-## Win7 安装版构建（2.1.2）
+## Win7 安装版构建（2.1.5）
 
-当前 2.1.2 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
+当前 2.1.5 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
 
-双击 `OceanLab-2.1.2-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
+双击 `OceanLab-2.1.5-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
 
 以后升级时先退出 OceanLab，再双击新版安装包。安装包沿用上次位置，更新快捷方式并清理旧版程序文件；同版本可重新安装修复，不允许覆盖安装更旧版本。设置 `%LOCALAPPDATA%\OceanLab\settings.json` 和光谱数据在升级、卸载时保留。从绿色版迁移也会沿用同一用户的设置，原绿色版目录不会删除。
 
@@ -34,7 +34,7 @@ For the portable edition, extract the complete ZIP archive and run `OceanLab-2.1
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup_win7_installer_toolchain.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.1.2"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.1.5"
 ```
 
 编译工具固定为 Inno Setup 6.2.2，下载校验 SHA256 和 Authenticode 签名后提取到忽略的 `.build-win7` 目录；不增加应用运行依赖。若当前绿色包已完成验证，可追加 `-SkipPortableBuild`。输出 EXE 和对应 SHA256 文件位于 `release`。
@@ -46,6 +46,25 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.p
 For physical instruments, obtain and install the official 64-bit OceanDirect SDK and USB driver from Ocean Insight/Ocean Optics and comply with their license terms. OceanLab does not bundle, copy, or modify the SDK, drivers, firmware, EEPROM, or calibration data.
 
 OceanLab checks `OCEANDIRECT_HOME`, `C:\OceanDirect`, and common installation locations. You can also select the SDK root from the lower-right corner of the application. Simulation mode remains available without OceanDirect.
+
+## 2.1.5 操作与性能更新
+
+- 采集页把积分时间和扫描平均放在一起。悬停预设可查看参数、变量和保存位置。采集与处理页分别标明当前帧的实际参数、采集时间和下次采集设置，参数不同时高亮提示。
+- 采集页随变量和编号更新文件名预览，时间后缀使用占位文字，重名编号在写入时确定。保存并复验后显示实际文件名。悬停可查看完整信息，点击“打开目录”进入设定目录，未设置时打开本预设最近一次成功保存的目录。
+- 处理页区分未连接、等待样品、缺少 BG 和全部无效，列出无效点数和比例。文件 BG 只核对可识别的采集参数，通用两列文件只核对波长。处理、PL、AB 可打开“原谱对照…”检查 BG 和样品原始强度，窗口显示打开时的快照，不改变主图、偏移或导出内容。
+- 查看 PL 或 AB 时，后台帧只更新实时数据，返回实时页可查看最新帧。颜色和活动项切换复用计算结果。更换数据、参考、显隐、计算模式、横轴或校正时更新结果。
+- 一次添加或重读至少 8 份光谱时显示进度，可在文件之间停止。已读完的文件会保留，AB 按已完成的批次统一评估偏移。
+
+## 2.1.4 可靠性更新
+
+- 采集页点击保存时固定光谱、参考、波长、时间和参数。另存为期间到达的新帧不会进入该文件，也不会被误标为已保存或误加入单次历史。TXT / CSV 临时文件和最终文件均与预期序列化内容逐字节核对。
+- 有光谱时，保存预览、实际文件名和单次历史名称中的 `{integration}`、`{averages}` 取本帧实际值。修改输入框不会改变旧帧的曝光参数，变量和编号仍可编辑。无光谱时预览使用输入参数。
+- 实时处理的默认纵轴和复位范围覆盖有限数据，包括超过 100% 的透过率、负吸光度和超过 3 的吸光度。同一模式下后续帧保留手动缩放。
+- PL 曲线因 BG 网格不匹配或归一化失败被跳过时，准星、加粗线、峰值和游标同步切换至可显示的样品。没有可用样品时清空活动状态。
+
+## 2.1.3 变量与编号分隔
+
+变量与可选末尾编号之间使用 -No 分隔，例如 `sample-No01`、`P2.0GPa-No02`。编号仍紧跟变量，位于后固定参数之前；编号为空时不添加 -No。预览和实际保存共用组合逻辑，兼容旧 `{number}` / `{position}` 设置，保留编号的补零规则。
 
 ## 2.1.2 暂停和取消后保留连接
 
@@ -119,10 +138,18 @@ SDK 接口核对见 [采集核对记录](docs/acquisition-defaults-audit.md)。
 
 窗口交互参考 [Origin 官方信号处理教程](https://docs.originlab.com/tutorials/smoothing/)的参数/右侧预览分区，以及 [Adobe Camera Raw 官方工作区说明](https://helpx.adobe.com/camera-raw/desktop/get-started/overview-and-setup/introduction-camera-raw.html)的前后对照开关与保留原始数据方式。采用现有 Tk 控件风格；这些参考用于界面交互，不作为偏移算法依据。
 
+## 处理页使用 BG 文件（Win7 2.1.3）
+
+连接仪器或进入模拟模式后，打开“处理”页。点击“选择 BG 文件…”载入原始 TXT 或 CSV，也可用“记录 AB 参考”直接记录当前帧。两种方式相互替换，共用“清除 AB 参考”。在“显示方式”中选择透过率、吸光度、Tauc 直接或间接，即可用当前样品和所选参考计算。窗口显示参考文件名，悬停可查看完整名称。
+
+支持 OceanView TXT、OceanLab 原始光谱和通用两列文件（波长 nm、强度）。只读取原始强度，不使用文件内的暗谱、参考列或已处理曲线。逐点核对波长，不插值。文件中可识别的仪器、积分时间、扫描平均、滑动平均、触发、校正和光源参数须与采集匹配。没有这些信息的两列文件需自行确认采集条件一致。
+
+可在采集第一帧前选择 BG，首帧到来时再核对采集参数。取消选择、读取失败或替换时校验失败会保留原参考。后续采集条件不兼容时会自动清除参考。选择仅在本次连接中有效，不改变历史 AB 分组。处理曲线 TXT 和采集 CSV 记录 BG 文件名，不保存来源路径。
+
 ## 简化暗谱选项（2.0.3）
 
 处理页和 AB 页不再提供手动仪器暗谱记录、导入或清除选项，处理页不再提供“暗谱扣除”显示模式。
-实时透过率、吸光度、Tauc 只需记录 AB 参考；历史 AB 只需导入样品和 BG 参考。
+实时透过率、吸光度、Tauc 共用一份 AB 参考。历史 AB 使用各组导入的样品和 BG 参考。
 计算使用样品与参考信号之比，旧偏好中的“暗谱扣除”自动回退到原始强度。
 采集页的仪器“启用暗噪声校正”和 PL 的 BG 扣除保持原功能；旧 CSV 扩展列仍可读取。
 
@@ -145,7 +172,7 @@ SDK 接口核对见 [采集核对记录](docs/acquisition-defaults-audit.md)。
 
 ## 当前曲线 TXT 导出（2.0.3）
 
-绘图工具栏最后的软盘保存图标只在“处理”“PL荧光”“AB吸收”三个工作区显示，采集页使用左下角原有保存区。单条曲线弹出 Windows 标准“另存为”窗口，可选择文件夹并修改文件名；默认名使用原始文件基本名（实时数据使用当前变量）、分析组（如有）、显示模式及横轴单位，例如 `sample01_分析组 1_Tauc_eV.txt`。多条曲线只弹一次系统文件夹选择窗口，按各自原始文件名生成每曲线一个 TXT，已有同名文件追加 `_2`、`_3` 等序号，不覆盖。默认打开最后导出文件夹；首次可使用来源文件所在目录或采集保存目录。
+绘图工具栏最后的软盘保存图标只在“处理”“PL荧光”“AB吸收”三个工作区显示，采集页使用左下角原有保存区。单条曲线弹出 Windows 标准“另存为”窗口，可选择文件夹并修改文件名；默认名使用原始文件基本名（实时数据使用当前变量）、分析组（如有）、显示模式及横轴单位，例如 `sample-No01_分析组 1_Tauc_Direct_2_eV.txt`。多条曲线只弹一次系统文件夹选择窗口，按各自原始文件名生成每曲线一个 TXT，已有同名文件追加 `_2`、`_3` 等序号，不覆盖。默认打开最后导出文件夹；首次可使用来源文件所在目录或采集保存目录。
 
 处理、PL、AB 的曲线图标保存所有可见且有有效点的曲线；采集页原有保存区继续保存最新原始光谱。
 

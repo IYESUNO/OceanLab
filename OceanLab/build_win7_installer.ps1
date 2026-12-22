@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.1.2',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.1.5',
     [switch]$SkipPortableBuild
 )
 $ErrorActionPreference = 'Stop'

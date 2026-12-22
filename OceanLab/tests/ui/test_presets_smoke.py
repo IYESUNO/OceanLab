@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import math
 import tempfile
 import time
@@ -22,6 +23,8 @@ from oceanlab.domain.result_processing import photon_energy_ev
 from oceanlab.domain.results import PlotSeries
 from oceanlab.application.acquisition import CoalescingEventQueue
 from oceanlab.ui.app import OceanLabApp
+from oceanlab.ui.plot import SpectrumPlot
+from oceanlab.ui.reference_view import show_reference
 from oceanlab.ui.tauc_modes import TAUC_DIRECT, TAUC_INDIRECT
 
 
@@ -564,6 +567,134 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertEqual(bool(self.app.electric_dark_var.get()), disabled_value)
         self.assertEqual(self.app.edc_check.text_label.cget("foreground"), "#94a3b8")
 
+    def test_acquisition_save_freezes_frame_before_dialog(self):
+        from oceanlab.config import SAVE_FORMAT_CSV
+        app = self.app
+        app.enter_simulation_mode()
+        axis = tuple(app.wavelengths)
+        for extension, fmt in (("csv", SAVE_FORMAT_CSV), ("txt", SAVE_FORMAT_TXT)):
+            app.save_format_var.set(fmt)
+            app.accept_spectrum([100.0] * len(axis), 1234.0)
+            app.capture_reference()
+            app.accept_spectrum([11.0] * len(axis), 1235.0)
+            path = Path(self.temp_dir.name) / ("frozen." + extension)
+
+            def next_frame(**_kwargs):
+                app.single_in_progress = True
+                app.accept_spectrum([22.0] * len(axis), 1236.0, replace(app.frame_context, averages=4))
+                return str(path)
+
+            with mock.patch("tkinter.filedialog.asksaveasfilename", side_effect=next_frame):
+                app.save_csv()
+            saved = DelimitedSpectrumImporter().load(path)
+            self.assertEqual(saved.raw, (11.0,) * len(axis))
+            if extension == "csv":
+                self.assertEqual(saved.reference, (100.0,) * len(axis))
+                self.assertEqual(saved.metadata_dict()["timestamp"], datetime.fromtimestamp(1235).isoformat(timespec="milliseconds"))
+                with path.open(encoding="utf-8-sig", newline="") as stream:
+                    rows = list(csv.reader(stream))[-len(axis):]
+                self.assertTrue(all(row[1] == row[4] == "11.0" for row in rows))
+            self.assertFalse(app.save_verified)
+            self.assertEqual(app.single_capture_history[0], [])
+            self.assertEqual(app.single_capture_candidates[0].frame.values[0], 22.0)
+
+    def test_acquisition_name_uses_actual_frame_settings_and_editable_sample(self):
+        app = self.app
+        app.enter_simulation_mode()
+        app.single_in_progress = True
+        app.accept_spectrum(app.raw_spectrum, time.time(), replace(app.frame_context, integration_us=100000, averages=1))
+        app.integration_var.set("500")
+        app.averages_var.set("3")
+        app.base_name_var.set("样品")
+        app.position_var.set("02")
+        app.save_suffix_var.set(SAVE_SUFFIX_NONE)
+        app.save_directory_var.set(self.temp_dir.name)
+        expected = "样品-No02-100ms-1times"
+        app.open_save_settings()
+        try:
+            self.assertEqual(self.root.getvar(app.save_preview_label.cget("textvariable")), expected + ".txt")
+        finally:
+            app.save_dialog.destroy()
+            app.save_dialog = None
+        app.save_csv()
+        self.assertTrue((Path(self.temp_dir.name) / (expected + ".txt")).exists())
+        self.assertEqual(app.single_capture_history[0][0].display_name, expected)
+        self.assertEqual((app.integration_var.get(), app.averages_var.get()), ("500", "3"))
+        app.integration_unit_var.set("s")
+        self.assertEqual(app.compose_save_base_name(), "样品-No02-0.1s-1times")
+
+    def test_live_info_distinguishes_frame_and_next_settings_and_verified_file(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("采集")
+        info = app.live_info
+        self.assertTrue(info.folder_button.instate(["disabled"]))
+        app.integration_var.set("500")
+        app.averages_var.set("3")
+        app.base_name_var.set("薄膜")
+        app.position_var.set("02")
+        app.save_suffix_var.set(SAVE_SUFFIX_TIME)
+        self.root.update_idletasks()
+        self.assertIn("100 ms × 1 次", info.frame.get())
+        self.assertIn("500 ms × 3 次", info.next_capture.get())
+        self.assertIn("与当前帧不同", info.next_capture.get())
+        self.assertIn("薄膜", info.preset_hint(0))
+        self.assertIn("时-分-秒-毫秒.txt", app.save_context_var.get())
+        app.save_suffix_var.set(SAVE_SUFFIX_SEQUENCE)
+        app.sequence_digits_var.set("3")
+        app.save_directory_var.set(self.temp_dir.name)
+        self.root.update_idletasks()
+        filename = "薄膜-No02-100ms-1times_001.txt"
+        self.assertIn(filename, app.save_context_var.get())
+        app.save_csv()
+        self.root.update_idletasks()
+        saved = Path(self.temp_dir.name) / filename
+        self.assertTrue(saved.exists())
+        self.assertEqual(info.filename_hint(), str(saved.resolve()))
+        self.assertIn("已保存", app.save_context_var.get())
+        with mock.patch("os.startfile", create=True) as opened:
+            info.folder_button.invoke()
+            opened.assert_called_once_with(str(saved.parent.resolve()))
+        app.accept_spectrum(app.raw_spectrum, time.time(), replace(app.frame_context, integration_us=500000, averages=3))
+        self.root.update_idletasks()
+        self.assertNotIn("与当前帧不同", info.next_capture.get())
+        self.assertNotIn("已保存", app.save_context_var.get())
+        self.assertIn("薄膜-No02-500ms-3times_002.txt", app.save_context_var.get())
+        app.integration_var.set("")
+        self.root.update_idletasks()
+        self.assertIn("请检查", info.next_capture.get())
+
+    def test_acquisition_common_fields_fit_in_short_window(self):
+        self.root.geometry("1350x680")
+        self.app.enter_simulation_mode()
+        self.root.update_idletasks()
+        app = self.app
+        canvas = app.acquisition_canvas
+        for spin in (app.integration_spin, app.averages_spin):
+            self.assertGreaterEqual(spin.winfo_rooty(), canvas.winfo_rooty())
+            self.assertLessEqual(spin.winfo_rooty() + spin.winfo_height(), canvas.winfo_rooty() + canvas.winfo_height())
+        self.assertEqual(app.integration_spin.winfo_rootx(), app.averages_spin.winfo_rootx())
+        self.assertGreater(app.live_info.filename.winfo_height(), 1)
+        self.assertLess(app.live_info.filename.winfo_rooty(), app.save_button.winfo_rooty())
+
+    def test_saved_continuous_path_does_not_label_a_restored_single_frame(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("采集")
+        app.save_directory_var.set(self.temp_dir.name)
+        app.single_in_progress = True
+        app.accept_spectrum([12.] * len(app.wavelengths), time.time())
+        app.save_csv()
+        app.accept_spectrum([30.] * len(app.wavelengths), time.time())
+        app.save_csv()
+        self.assertTrue(app.save_verified)
+        self.switch_to("预设2")
+        self.switch_to("预设1")
+        self.root.update_idletasks()
+        self.assertEqual(app.raw_spectrum[0], 12.)
+        self.assertFalse(app.save_verified)
+        self.assertNotIn("已保存", app.save_context_var.get())
+
     def test_saved_single_capture_history_is_per_preset_and_continuous_is_live_only(self) -> None:
         self.app.enter_simulation_mode()
         self.app.save_directory_var.set(self.temp_dir.name)
@@ -665,7 +796,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.app.position_var.set("02")
         self.assertEqual(
             self.app.compose_save_base_name(),
-            "KCaCl3Eu-P2.0GPa02-L360nm-100ms-3times",
+            "KCaCl3Eu-P2.0GPa-No02-L360nm-100ms-3times",
         )
         self.app.position_var.set("")
         self.assertEqual(
@@ -674,7 +805,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         )
         self.app.name_suffix_var.set("L360nm-{number}-100ms")
         self.app.position_var.set("02")
-        self.assertEqual(self.app.compose_save_base_name(), "KCaCl3Eu-P2.0GPa02-L360nm-100ms")
+        self.assertEqual(self.app.compose_save_base_name(), "KCaCl3Eu-P2.0GPa-No02-L360nm-100ms")
 
         original_device = self.app.device_info
         self.app.device_info = SimpleNamespace(serial="TESTSERIAL")
@@ -722,9 +853,9 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
             int(self.app.ttk.Style().lookup("Acquisition.Horizontal.TProgressbar", "thickness")),
             16,
         )
-        self.assertEqual(int(self.app.integration_spin.master.cget("height")), 54)
-        self.assertEqual(int(self.app.averages_spin.master.cget("height")), 54)
-        self.assertEqual(int(self.app.integration_unit_combo.master.cget("height")), 54)
+        self.assertEqual(int(self.app.integration_spin.master.cget("height")), 48)
+        self.assertEqual(int(self.app.averages_spin.master.cget("height")), 48)
+        self.assertEqual(int(self.app.integration_unit_combo.master.cget("height")), 48)
         self.assertGreaterEqual(int(self.app.status_lamp.cget("width")), 30)
         self.assertGreaterEqual(int(self.app.status_lamp.cget("height")), 26)
         self.assertEqual(len(self.app.plot_toolbar_images), 10)
@@ -743,7 +874,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertEqual(self.app.frame_metric_label.cget("anchor"), "w")
         self.assertFalse(self.app.saturation_label.cget("width"))
         self.assertEqual(int(self.app.cursor_value_label.cget("width")), 15)
-        self.assertEqual(int(self.app.base_name_shell.cget("height")), 54)
+        self.assertEqual(int(self.app.base_name_shell.cget("height")), 40)
         self.assertGreaterEqual(int(self.app.base_name_shell.grid_columnconfigure(2)["minsize"]), 82)
         self.assertGreaterEqual(self.app.shared_variable_box.winfo_reqwidth(), 32)
         self.assertGreaterEqual(self.app.shared_variable_box.winfo_reqheight(), 32)
@@ -1007,7 +1138,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
                 "{integration}-{averages}",
             )
             reset_preview = self.root.getvar(variable_name)
-            self.assertIn(f"KeepPrefix-{long_base}07-", reset_preview)
+            self.assertIn(f"KeepPrefix-{long_base}-No07-", reset_preview)
             self.assertIn("-1times_", reset_preview)
         finally:
             self.app.save_dialog.destroy()
@@ -1545,6 +1676,128 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertEqual(self.app.baseline_state_label.cget("style"), "BaselineEmpty.TLabel")
         self.assertFalse(self.app.plot.values)
 
+    def choose_processing_bg(self, path):
+        with mock.patch("tkinter.filedialog.askopenfilename", return_value=str(path)):
+            self.app.processing_reference_file_button.invoke()
+
+    def test_processing_feedback_distinguishes_missing_bg_partial_and_invalid_points(self):
+        app = self.app
+        self.select_workspace("处理")
+        self.assertEqual(app.plot.empty_title, "未连接仪器")
+        app.enter_simulation_mode()
+        app.mode_var.set("透过率 (%)")
+        app.on_processing_mode_changed()
+        self.assertIn("缺少 BG", app.plot.empty_title)
+        self.assertTrue(app.processing_clear_baselines_button.instate(["disabled"]))
+        self.assertTrue(app.processing_preview_button.instate(["disabled"]))
+        app.capture_reference()
+        self.assertIn("现场采集", app.bg_info_var.get())
+        self.assertIn("100 ms", app.bg_info_var.get())
+        path = Path(self.temp_dir.name) / "底谱.txt"
+        size = len(app.wavelengths)
+        app.accept_spectrum([50.] * size, time.time())
+        for count in (10, size):
+            path.write_text("".join(f"{x},{0 if i < count else 100}\n"
+                                    for i, x in enumerate(app.wavelengths)), encoding="utf-8")
+            self.choose_processing_bg(path)
+            self.assertIn("仅核对波长", app.bg_info_var.get())
+            self.assertNotIn("100 ms", app.bg_info_var.get())
+            self.assertIn(f"{count} / {size}", app.invalid_points_var.get())
+            self.assertTrue(app.processing_preview_button.instate(["!disabled"]))
+            if count == 10:
+                self.assertEqual(app.plot.values[-1], 50.)
+        self.assertEqual(app.plot.empty_title, "全部计算点无效")
+        app.processing_clear_baselines_button.invoke()
+        self.assertEqual(app.invalid_points_var.get(), "")
+        self.assertIn("缺少 BG", app.plot.empty_title)
+
+    def test_processing_bg_file_replaces_capture_and_exports_source(self):
+        self.app.enter_simulation_mode()
+        self.select_workspace("处理")
+        self.app.mode_var.set("透过率 (%)")
+        sample = [50.0] * len(self.app.wavelengths)
+        self.app.accept_spectrum(sample, time.time())
+        self.app.capture_reference()
+        path = Path(self.temp_dir.name) / ("基底光谱" * 12 + ".csv")
+        path.write_text("".join(f"{x},100\n" for x in self.app.wavelengths), encoding="utf-8")
+        self.choose_processing_bg(path)
+        self.root.update_idletasks()
+        self.assertIn(path.name, self.app.baseline_state_var.get())
+        self.assertTrue(self.app.baseline_state_label.cget("text").endswith("…"))
+        self.assertEqual(self.app.processing_reference_button.cget("style"), "TButton")
+        self.assertEqual(self.app.processing_reference_file_button.cget("style"), "Selected.TButton")
+        self.assertEqual(self.app.plot.values[0], 50.0)
+        self.assertEqual(self.app.raw_spectrum, sample)
+        self.assertIsNone(self.app.historical_absorbance_service.reference)
+        self.assertIsNone(self.app.reference_timestamp)
+        self.app.mode_var.set("吸光度 (A)")
+        self.app.refresh_plot()
+        self.assertAlmostEqual(self.app.plot.values[0], math.log10(2))
+        for mode, exponent in ((TAUC_DIRECT, 2), (TAUC_INDIRECT, 0.5)):
+            self.app.mode_var.set(mode)
+            self.app.refresh_plot()
+            self.assertAlmostEqual(self.app.plot.values[0],
+                                   (math.log10(2) * photon_energy_ev(self.app.wavelengths[0])) ** exponent)
+        output = path.with_name("result.txt")
+        with mock.patch("tkinter.filedialog.asksaveasfilename", return_value=str(output)):
+            self.app.save_plot_curves()
+        text, _ = self.read_curve_txt(output)
+        self.assertIn("# Reference file: " + path.name, text)
+        self.assertNotIn(str(path.parent), text)
+        self.app.capture_reference()
+        self.assertIsNone(self.app.spectrum_service.reference_file)
+        self.assertEqual(self.app.plot.values[0], 0.0)
+        self.choose_processing_bg(path)
+        self.app.clear_baselines()
+        self.assertIsNone(self.app.spectrum_service.reference_file)
+        self.assertFalse(self.app.plot.values)
+        self.app.save_preferences()
+        self.assertNotIn(path.name, self.preferences_path.read_text(encoding="utf-8"))
+
+    def test_processing_bg_accepts_saved_spectra_and_preserves_previous_on_failed_change(self):
+        self.app.enter_simulation_mode()
+        self.select_workspace("采集")
+        self.app.accept_spectrum([100.0] * len(self.app.wavelengths), time.time())
+        folder = Path(self.temp_dir.name)
+        for extension in ("txt", "csv"):
+            with mock.patch("tkinter.filedialog.asksaveasfilename", return_value=str(folder / ("BG." + extension))):
+                self.app.save_csv()
+        self.select_workspace("处理")
+        self.app.mode_var.set("透过率 (%)")
+        self.app.accept_spectrum([25.0] * len(self.app.wavelengths), time.time())
+        for filename in ("BG.txt", "BG.csv"):
+            self.choose_processing_bg(folder / filename)
+            self.assertIn(filename, self.app.baseline_state_var.get())
+            self.assertIn("已核对可识别参数", self.app.bg_info_var.get())
+            self.assertIn("扫描平均次数", self.app.bg_details)
+            self.assertIn("积分时间", self.app.bg_details)
+            self.assertEqual(self.app.plot.values[0], 25.0)
+        original = self.app.spectrum_service.reference_file
+        invalid = folder / "invalid.txt"
+        invalid.write_text("".join(f"{x + (0.001 if i == 10 else 0)},500\n"
+                                   for i, x in enumerate(self.app.wavelengths)), encoding="utf-8")
+        with mock.patch("tkinter.messagebox.showerror") as error:
+            self.choose_processing_bg("")
+            error.assert_not_called()
+            self.choose_processing_bg(invalid)
+            self.assertIn("波长网格", error.call_args[0][1])
+            self.choose_processing_bg(folder / "missing.csv")
+            self.assertEqual(error.call_count, 2)
+        self.assertIs(self.app.spectrum_service.reference_file, original)
+        self.assertEqual(self.app.plot.values[0], 25.0)
+        self.select_workspace("采集")
+        saved = folder / "sample.csv"
+        with mock.patch("tkinter.filedialog.asksaveasfilename", return_value=str(saved)):
+            self.app.save_csv()
+        imported = DelimitedSpectrumImporter().load(saved)
+        self.assertEqual(imported.reference[0], 100.0)
+        self.assertEqual(imported.metadata_dict()["reference_file"], "BG.csv")
+        self.assertEqual(imported.metadata_dict()["reference_timestamp"], "")
+        self.app.accept_spectrum(self.app.raw_spectrum, time.time(), replace(self.app.frame_context, averages=3))
+        self.assertIsNone(self.app.spectrum_service.reference_file)
+        self.assertIsNone(self.app.reference_spectrum)
+        self.assertEqual(self.app.baseline_state_var.get(), "参考谱：未记录")
+
     def test_processing_indirect_tauc_export_preserves_negative_a_gap(self):
         self.app.enter_simulation_mode()
         self.select_workspace('处理')
@@ -1626,6 +1879,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
                     sdk_normalizer=normalize_sdk_home, preferences_repository=repository,
                     spectrum_exporter=DelimitedSpectrumExporter(),
                     spectrum_importer=DelimitedSpectrumImporter(), simulation_factory=SimulatedSpectrometer)
+                other_root.update_idletasks()
                 self.assertEqual(other.mode_var.get(), expected)
                 self.assertEqual(other.ab_mode_var.get(), expected)
                 other.save_preferences()
@@ -1638,6 +1892,205 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
                         other.worker.send('shutdown')
                         other.worker.join(timeout=1.0)
                 other_root.destroy()
+
+    def test_processing_bounds_include_outliers_and_keep_manual_zoom(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("处理")
+        count = len(app.wavelengths)
+        app.accept_spectrum([100.0] * (count - 1) + [0.0], time.time())
+        app.capture_reference()
+        for mode, low, high in (("透过率 (%)", 0, 125), ("吸光度 (A)", -0.0969, 4)):
+            app.mode_var.set(mode)
+            app.on_processing_mode_changed()
+            app.accept_spectrum([0.01, 125.0] + [60.0] * (count - 2), time.time())
+            self.assertTrue(math.isnan(app.plot.values[-1]))
+            self.assertLessEqual(app.plot._current_y_bounds[0], low)
+            self.assertGreaterEqual(app.plot._current_y_bounds[1], high)
+            self.assertTrue(app.plot.canvas.find_withtag("reference_level"))
+            app.plot.y_min, app.plot.y_max = 0.2, 0.8
+            app.plot.draw()
+            app.accept_spectrum([0.001, 150.0] + [60.0] * (count - 2), time.time())
+            self.assertEqual(app.plot._current_y_bounds, (0.2, 0.8))
+            app.plot.reset_view()
+            self.assertLessEqual(app.plot._current_y_bounds[0], low)
+            self.assertGreaterEqual(app.plot._current_y_bounds[1], high)
+
+    def test_pl_active_tracks_only_rendered_samples(self):
+        app = self.app
+        service = app.pl_result_service
+        paths = []
+        for name, body in (("A", "400 20\n410 30"), ("C", "400 20\n415 40"), ("BG", "400 25\n410 35")):
+            path = Path(self.temp_dir.name) / (name + ".txt")
+            path.write_text(body, encoding="utf-8")
+            paths.append(path)
+        service.load_many(paths[:2])
+        service.load_background(paths[2])
+        app.rebuild_pl_file_list()
+        self.select_workspace("PL荧光")
+        first, skipped = service.entries
+        app.set_pl_active(skipped.entry_id)
+        self.assertEqual(service.active_id, first.entry_id)
+        self.assertEqual(app.pl_active_var.get(), first.entry_id)
+        self.assertEqual([(item.name, item.active) for item in app.plot.series], [("A", True)])
+        self.assertEqual(app.plot.values, [-5.0, -5.0])
+        app.pl_normalize_var.set(True)
+        app.on_pl_display_changed()
+        self.assertIsNone(service.active_id)
+        self.assertEqual(app.pl_active_var.get(), "")
+        self.assertFalse(app.plot.values)
+        app.pl_normalize_var.set(False)
+        app.on_pl_display_changed()
+        self.assertEqual(app.pl_active_var.get(), first.entry_id)
+        service.set_visible(first.entry_id, False)
+        app.refresh_plot()
+        self.assertEqual(app.pl_active_var.get(), "")
+
+    @mock.patch("tkinter.messagebox.showwarning")
+    def test_large_pl_batch_cancel_keeps_completed_files_and_releases_modal(self, warning):
+        app = self.app
+        self.select_workspace("PL荧光")
+        paths = [Path(self.temp_dir.name) / f"{i}.txt" for i in range(12)]
+        for path in paths:
+            path.write_text("400,10\n500,20\n", encoding="utf-8")
+        importer = app.pl_result_service.importer
+        original = importer.load
+
+        def read(path):
+            if path == paths[0]:
+                dialog = self.root.grab_current()
+                self.root.after_idle(dialog.tk.call, dialog.protocol("WM_DELETE_WINDOW"))
+            return original(path)
+
+        with mock.patch("tkinter.filedialog.askopenfilenames", return_value=paths), \
+                mock.patch.object(importer, "load", side_effect=read):
+            app.select_pl_files()
+        loaded = [entry.spectrum.source_path for entry in app.pl_result_service.entries]
+        self.assertGreater(len(loaded), 0)
+        self.assertLess(len(loaded), len(paths))
+        self.assertEqual(loaded, paths[:len(loaded)])
+        self.assertIn("已停止读取", app.status_var.get())
+        self.assertIsNone(self.root.grab_current())
+        self.assertTrue(all(args[0] == "OceanDirect SDK" for args, _ in warning.call_args_list))
+
+    @mock.patch("tkinter.messagebox.showwarning")
+    def test_large_ab_batch_evaluates_offsets_once_per_import_or_reload(self, warning):
+        app = self.app
+        self.select_workspace("AB吸收")
+        paths = [Path(self.temp_dir.name) / f"{i}.txt" for i in range(10)]
+        for path in paths:
+            path.write_text("400,10\n500,20\n", encoding="utf-8")
+        service = app.historical_absorbance_service
+        with mock.patch("tkinter.filedialog.askopenfilenames", return_value=paths), \
+                mock.patch.object(service, "apply_automatic_offsets", wraps=service.apply_automatic_offsets) as offsets:
+            app.select_ab_sample_files()
+            self.assertEqual(len(service.entries), len(paths))
+            self.assertEqual(offsets.call_count, 1)
+            paths[0].write_text("400,15\n500,20\n", encoding="utf-8")
+            app.reload_ab_samples()
+            self.assertEqual(offsets.call_count, 2)
+        self.assertEqual(service.entries[0].spectrum.raw[0], 15.)
+        self.assertIsNone(self.root.grab_current())
+        self.assertTrue(all(args[0] == "OceanDirect SDK" for args, _ in warning.call_args_list))
+
+    def test_history_views_receive_frames_without_plot_work_and_restore_latest(self):
+        app = self.app
+        app.enter_simulation_mode()
+        for page, service in (("PL荧光", app.pl_result_service), ("AB吸收", app.historical_absorbance_service)):
+            self.select_workspace(page)
+            self.assertFalse(app.live_info.bar.winfo_manager())
+            with mock.patch.object(service, "build_plot", wraps=service.build_plot) as build:
+                for i in range(12):
+                    app.accept_spectrum([float(i)] * len(app.wavelengths), time.time())
+                build.assert_not_called()
+            self.select_workspace("采集")
+            self.assertTrue(app.live_info.bar.winfo_manager())
+            self.assertEqual(app.plot.values, [11.] * len(app.wavelengths))
+
+    def test_bg_comparison_uses_raw_snapshots_without_changing_main_series(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("处理")
+        app.accept_spectrum([100.] * len(app.wavelengths), time.time())
+        app.capture_reference()
+        app.mode_var.set("透过率 (%)")
+        app.accept_spectrum([40.] * len(app.wavelengths), time.time())
+        bg, sample = [Path(self.temp_dir.name) / name for name in ("底谱.txt", "样品.txt")]
+        bg.write_text("400,20\n500,25\n", encoding="utf-8")
+        sample.write_text("400,10\n500,20\n", encoding="utf-8")
+        app.pl_result_service.load_many([sample])
+        app.pl_result_service.load_background(bg)
+        app.historical_absorbance_service.load_samples([sample])
+        app.historical_absorbance_service.load_reference(bg)
+        for page in ("处理", "PL荧光", "AB吸收"):
+            self.select_workspace(page)
+            before = app.displayed_export_curves()
+            with mock.patch.object(SpectrumPlot, "set_series", autospec=True, side_effect=SpectrumPlot.set_series) as draw:
+                window = show_reference(app)
+                try:
+                    series = draw.call_args[0][1]
+                    self.assertEqual([item.values[0] for item in series],
+                                     [100., 40.] if page == "处理" else [20., 10.])
+                    self.assertEqual(app.displayed_export_curves(), before)
+                    if page == "处理":
+                        app.accept_spectrum([70.] * len(app.wavelengths), time.time())
+                        self.assertEqual(series[1].values[0], 40.)
+                        self.assertEqual(app.plot.values[0], 70.)
+                finally:
+                    window.destroy()
+
+    def test_history_reuses_calculation_on_style_changes_and_recomputes_on_data_changes(self):
+        paths = [Path(self.temp_dir.name) / name for name in ("A.txt", "B.txt", "BG.txt")]
+        for i, path in enumerate(paths, 1):
+            path.write_text(f"400,{10*i}\n500,{20*i}\n", encoding="utf-8")
+        pl = self.app.pl_result_service
+        ab = self.app.historical_absorbance_service
+        pl.load_many(paths[:2])
+        ab.load_samples(paths[:2])
+        ab.load_reference(paths[2])
+        for service in (pl, ab):
+            first = service.entries[0].entry_id
+            with mock.patch.object(service, "_calculate_plot", wraps=service._calculate_plot) as calculate:
+                original = service.build_plot(False)
+                service.set_active(first)
+                service.set_color(first, "#112233")
+                styled = service.build_plot(False)
+                self.assertTrue(styled.series[0].active)
+                self.assertEqual(styled.series[0].color, "#112233")
+                self.assertIs(styled.series[0].values, original.series[0].values)
+                if service is pl:
+                    pl.build_plot(False, turbo=True)
+                self.assertEqual(calculate.call_count, 1)
+                service.build_plot(True)
+                self.assertEqual(calculate.call_count, 2)
+                service.set_visible(first, False)
+                self.assertEqual(len(service.build_plot(True).series), 1)
+                self.assertEqual(calculate.call_count, 3)
+                if service is pl:
+                    pl.load_background(paths[0])
+                else:
+                    ab.load_reference(paths[0])
+                service.build_plot(True)
+                self.assertEqual(calculate.call_count, 4)
+        paths[1].write_text("400,5\n500,30\n", encoding="utf-8")
+        ab.load_samples([paths[1]], reload=True)
+        self.assertAlmostEqual(ab.build_plot(True).series[0].values[0], math.log10(2))
+        self.assertAlmostEqual(ab.build_plot(True, energy_axis=True).series[0].values[-1], math.log10(2))
+
+    def test_ab_offset_preview_isolated_from_cached_main_plot(self):
+        self.load_offset_test_group()
+        service = self.app.historical_absorbance_service
+        original = service.build_plot(True)
+        active = service.active_id
+        correction = service.make_offset("BG", 63047, "测试", False)
+        preview = service.build_plot(True, correction_overrides={"BG": correction})
+        self.assertTrue(math.isfinite(preview.series[0].values[0]))
+        self.assertEqual(service.active_id, active)
+        self.assertIs(service.build_plot(True).series[0].values, original.series[0].values)
+        service.set_offset("BG", correction)
+        self.assertEqual(service.build_plot(True).series[0].values, preview.series[0].values)
+        service.set_offset("BG", None)
+        self.assertTrue(math.isnan(service.build_plot(True).series[0].values[0]))
 
     def test_pl_overlay_is_not_replaced_by_live_frames(self) -> None:
         first = Path(self.temp_dir.name) / "pl_a.csv"
@@ -1664,6 +2117,11 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertEqual(tuple(str(widget) for widget in self.app.pl_list_frame.winfo_children()), row_widgets_before)
         self.assertEqual(self.app.plot.canvas.find_withtag("spectrum_line"), line_items_before)
         self.assertNotEqual(self.app.plot.series[0].color, self.app.plot.series[1].color)
+
+        self.app.plot.y_min, self.app.plot.y_max = 5., 15.
+        self.app.pl_turbo_var.set(False)
+        self.app.on_pl_display_changed()
+        self.assertEqual((self.app.plot.y_min, self.app.plot.y_max), (5., 15.))
 
         self.app.enter_simulation_mode()
         self.app.accept_spectrum(self.app.generate_simulated_spectrum(), time.time())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterable
@@ -54,6 +55,7 @@ class PlResultService:
         self.entries: list[PlResultEntry] = []
         self.active_id: str | None = None
         self.background: ImportedSpectrum | None = None
+        self._plot_cache = None
 
     def load_many(self, paths: Iterable[Path]) -> ImportBatchResult:
         known = {entry.entry_id for entry in self.entries}
@@ -111,6 +113,7 @@ class PlResultService:
             self.active_id = replacement.entry_id if replacement is not None else None
 
     def clear(self) -> None:
+        self._plot_cache = None
         self.entries.clear()
         self.active_id = None
         self.background = None
@@ -123,10 +126,28 @@ class PlResultService:
         self.background = None
 
     def build_plot(self, normalize: bool, turbo: bool = False) -> PlotBuildResult:
+        # One immutable data snapshot. Selection and color changes only restyle it.
+        key = (normalize, self.background, tuple(
+            (entry.entry_id, entry.display_name, entry.spectrum, entry.visible)
+            for entry in self.entries
+        ))
+        if self._plot_cache is None or self._plot_cache[0] != key:
+            result, indices = self._calculate_plot(normalize)
+            self._plot_cache = key, result, indices
+        _, result, indices = self._plot_cache
+        if not any(self.entries[i].entry_id == self.active_id for i in indices):
+            self.active_id = self.entries[indices[0]].entry_id if indices else None
+        denominator = max(1, len(self.entries) - 1)
+        return replace(result, series=tuple(
+            replace(item, active=self.entries[i].entry_id == self.active_id,
+                    color=turbo_color(1.0 - i / denominator) if turbo else self.entries[i].color)
+            for item, i in zip(result.series, indices)
+        ))
+
+    def _calculate_plot(self, normalize: bool) -> tuple[PlotBuildResult, tuple[int, ...]]:
         series: list[PlotSeries] = []
+        indices: list[int] = []
         skipped: list[tuple[str, str]] = []
-        turbo_enabled = bool(turbo)
-        turbo_denominator = max(1, len(self.entries) - 1)
         for index, entry in enumerate(self.entries):
             if not entry.visible:
                 continue
@@ -142,12 +163,15 @@ class PlResultService:
                 except ValueError as exc:
                     skipped.append((entry.display_name, str(exc)))
                     continue
+            if not any(math.isfinite(value) for value in values):
+                skipped.append((entry.display_name, "没有有效的绘图点"))
+                continue
+            indices.append(index)
             series.append(PlotSeries(
                 name=entry.display_name,
                 wavelengths=entry.spectrum.wavelengths,
                 values=tuple(values),
-                color=turbo_color(1.0 - index / turbo_denominator) if turbo_enabled else entry.color,
-                active=entry.entry_id == self.active_id,
+                color=entry.color,
                 metadata=entry.spectrum.metadata + (
                     ("Source file", str(entry.spectrum.source_path)),
                     ("BG", str(self.background.source_path) if self.background else "None"),
@@ -156,7 +180,7 @@ class PlResultService:
                      "sample / max(sample)" if normalize else "sample - BG" if self.background else "sample"),
                 ),
             ))
-        return PlotBuildResult(tuple(series), tuple(skipped))
+        return PlotBuildResult(tuple(series), tuple(skipped)), tuple(indices)
 
     def _replace(self, entry_id: str, **changes) -> None:
         self.entries = [replace(entry, **changes) if entry.entry_id == entry_id else entry for entry in self.entries]

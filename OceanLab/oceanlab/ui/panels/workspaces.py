@@ -2,30 +2,36 @@ from __future__ import annotations
 from ..tauc_modes import TAUC_OPTIONS
 
 from ..widgets import LargeCheckbutton
+from ..reference_view import show_reference
+from ..history_widgets import EllipsisLabel
 
 
 def build_processing_workspace(app, parent) -> None:
     app.ttk.Label(parent, text="实时光谱处理", style="Section.TLabel").pack(anchor="w")
-    app.ttk.Label(
-        parent,
-        text="处理采集页当前光谱；记录 AB 参考后可实时显示透过率、吸光度或 Tauc 结果。",
-        style="Hint.TLabel",
-        wraplength=500,
-    ).pack(anchor="w", pady=(4, 10))
-    app.baseline_state_label = app.ttk.Label(
+    app.baseline_state_label = EllipsisLabel(
         parent,
         textvariable=app.baseline_state_var,
         style="BaselineEmpty.TLabel",
     )
-    app.baseline_state_label.pack(anchor="w", fill="x", pady=(0, 7))
+    app.attach_tooltip(app.baseline_state_label, app.baseline_state_var.get, delay_ms=600, max_width=None)
+    app.baseline_state_label.pack(anchor="w", fill="x", pady=(5, 3))
+    app.bg_info_var = app.tk.StringVar()
+    app.bg_info_label = EllipsisLabel(parent, textvariable=app.bg_info_var, style="Hint.TLabel")
+    app.bg_info_label.pack(fill="x", pady=(0, 6))
+    app.attach_tooltip(app.bg_info_label, lambda: app.bg_details or app.bg_info_var.get(), max_width=None)
     capture_row = app.ttk.Frame(parent, style="Card.TFrame")
     capture_row.pack(fill="x")
     app.processing_reference_button = app.ttk.Button(capture_row, text="记录 AB 参考", command=app.capture_reference)
-    app.processing_reference_button.pack(fill="x")
-    clear_row = app.ttk.Frame(parent, style="Card.TFrame")
-    clear_row.pack(fill="x", pady=(6, 0))
-    app.processing_clear_baselines_button = app.ttk.Button(clear_row, text="清除 AB 参考", command=app.clear_baselines)
-    app.processing_clear_baselines_button.pack(fill="x")
+    capture_row.columnconfigure((0, 1), weight=1, uniform="reference")
+    app.processing_reference_button.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+    app.processing_reference_file_button = app.ttk.Button(
+        capture_row, text="选择 BG 文件…", command=app.select_processing_reference_file,
+    )
+    app.processing_reference_file_button.grid(row=0, column=1, sticky="ew", padx=(3, 0))
+    app.processing_preview_button = app.ttk.Button(capture_row, text="原谱对照…", command=lambda: show_reference(app))
+    app.processing_preview_button.grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=(5, 0))
+    app.processing_clear_baselines_button = app.ttk.Button(capture_row, text="清除 AB 参考", command=app.clear_baselines)
+    app.processing_clear_baselines_button.grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=(5, 0))
 
     app.ttk.Separator(parent).pack(fill="x", pady=12)
     app.ttk.Label(parent, text="显示方式", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
@@ -37,11 +43,13 @@ def build_processing_workspace(app, parent) -> None:
     )
     app.mode_combo.pack(fill="x", pady=(0, 10))
     app.mode_combo.bind("<<ComboboxSelected>>", app.on_processing_mode_changed)
+    app.invalid_points_var = app.tk.StringVar()
+    app.invalid_points_label = app.ttk.Label(parent, textvariable=app.invalid_points_var, style="RunError.TLabel")
+    app.invalid_points_label.pack(anchor="w", pady=(0, 5))
     _build_range_controls(app, parent)
 
 
 def _history_name(app, parent, variable):
-    from ..history_widgets import EllipsisLabel
     label = EllipsisLabel(parent, textvariable=variable, style="Hint.TLabel")
     app.attach_tooltip(label, variable.get, delay_ms=600, max_width=None)
     return label
@@ -90,6 +98,9 @@ def build_pl_workspace(app, parent) -> None:
     app.ttk.Label(reference, text="BG", style="Hint.TLabel").pack(side="left", padx=(0, 6))
     app.pl_background_clear_button = app.ttk.Button(reference, text="清除", width=4, style="History.TButton", command=app.clear_pl_background)
     app.pl_background_clear_button.pack(side="right", padx=(5, 0))
+    app.pl_preview_button = app.ttk.Button(reference, text="原谱对照…", width=8, style="History.TButton",
+                                            command=lambda: show_reference(app))
+    app.pl_preview_button.pack(side="right", padx=(5, 0))
     app.pl_background_name_label = _history_name(app, reference, app.pl_background_status_var)
     app.pl_background_name_label.pack(side="left", fill="x", expand=True)
     options = app.ttk.Frame(parent, style="Card.TFrame")
@@ -136,6 +147,9 @@ def build_absorbance_workspace(app, parent) -> None:
     app.ttk.Label(reference, text="BG", style="Hint.TLabel").pack(side="left", padx=(0, 6))
     app.ab_reference_clear_button = app.ttk.Button(reference, text="清除", width=4, style="History.TButton", command=app.clear_ab_reference)
     app.ab_reference_clear_button.pack(side="right", padx=(5, 0))
+    app.ab_preview_button = app.ttk.Button(reference, text="原谱对照…", width=8, style="History.TButton",
+                                            command=lambda: show_reference(app))
+    app.ab_preview_button.pack(side="right", padx=(5, 0))
     app.ab_reference_name_label = _history_name(app, reference, app.ab_reference_status_var)
     app.ab_reference_name_label.pack(side="left", fill="x", expand=True)
     correction = app.ttk.Frame(parent, style="Card.TFrame")

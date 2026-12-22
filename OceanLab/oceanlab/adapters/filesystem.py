@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import math
 import os
@@ -57,9 +58,47 @@ class DelimitedSpectrumExporter:
 
     def export(self, request: ExportRequest) -> ExportResult:
         request.path.parent.mkdir(parents=True, exist_ok=True)
+        length = len(request.frame.values)
+        if length < 2 or len(request.wavelengths) != length:
+            raise ValueError("原始强度与波长点数不匹配，或不足两个点。")
+        if not all(math.isfinite(x) for x in request.wavelengths) or not all(
+            math.isfinite(value) for value in request.frame.values
+        ):
+            raise ValueError("原始光谱包含非有限数值。")
+        if any(right <= left for left, right in zip(request.wavelengths, request.wavelengths[1:])):
+            raise ValueError("波长必须严格递增。")
         if request.path.suffix.lower() == ".txt":
-            return self._export_oceanview_txt(request)
-        delimiter = "\t" if request.path.suffix.lower() == ".txt" else ","
+            content = self._oceanview_bytes(request)
+        else:
+            content = self._csv_bytes(request)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "wb", dir=request.path.parent, prefix=f".{request.path.name}.",
+                suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            # Check all serialized headers and values both before and after publication.
+            self._verify_content(temporary, content)
+            os.replace(temporary, request.path)
+            result = ExportResult(request.path, request.path.stat().st_size)
+            self._verify_content(result.path, content)
+            self.verify(result, length)
+            return result
+        finally:
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
+
+    @staticmethod
+    def _verify_content(path: Path, expected: bytes) -> None:
+        if path.read_bytes() != expected:
+            raise ValueError("光谱文件内容与保存时的光谱快照不一致。")
+
+    @staticmethod
+    def _csv_bytes(request: ExportRequest) -> bytes:
         length = len(request.frame.values)
         dark_values = (
             request.baselines.dark.values
@@ -71,51 +110,34 @@ class DelimitedSpectrumExporter:
             if request.baselines.reference is not None
             else (float("nan"),) * length
         )
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                "w",
-                newline="",
-                encoding="utf-8-sig",
-                dir=request.path.parent,
-                prefix=f".{request.path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                writer = csv.writer(handle, delimiter=delimiter)
-                writer.writerow(["# OceanLab spectrum export"])
-                writer.writerow([
-                    "# timestamp",
-                    datetime.fromtimestamp(request.frame.timestamp).isoformat(timespec="milliseconds"),
-                ])
-                for name, value in request.metadata.items():
-                    writer.writerow([f"# {name}", value])
-                writer.writerow([
-                    "wavelength_nm",
-                    "raw_counts",
-                    "dark_counts",
-                    "reference_counts",
-                    request.processed_label,
-                ])
-                writer.writerows(zip(
-                    request.wavelengths,
-                    request.frame.values,
-                    dark_values,
-                    reference_values,
-                    request.processed,
-                ))
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, request.path)
-            result = ExportResult(request.path, request.path.stat().st_size)
-            self.verify(result, length)
-            return result
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink(missing_ok=True)
+        if any(len(column) != length for column in (dark_values, reference_values, request.processed)):
+            raise ValueError("原始光谱与参考、暗谱或处理结果点数不一致。")
+        handle = io.StringIO(newline="")
+        writer = csv.writer(handle)
+        writer.writerow(["# OceanLab spectrum export"])
+        writer.writerow([
+            "# timestamp",
+            datetime.fromtimestamp(request.frame.timestamp).isoformat(timespec="milliseconds"),
+        ])
+        for name, value in request.metadata.items():
+            writer.writerow([f"# {name}", value])
+        writer.writerow([
+            "wavelength_nm",
+            "raw_counts",
+            "dark_counts",
+            "reference_counts",
+            request.processed_label,
+        ])
+        writer.writerows(zip(
+            request.wavelengths,
+            request.frame.values,
+            dark_values,
+            reference_values,
+            request.processed,
+        ))
+        return handle.getvalue().encode("utf-8-sig")
 
-    def _export_oceanview_txt(self, request: ExportRequest) -> ExportResult:
+    def _oceanview_bytes(self, request: ExportRequest) -> bytes:
         frame = request.frame
         context = frame.context
         timestamp = datetime.fromtimestamp(frame.timestamp)
@@ -150,29 +172,7 @@ class DelimitedSpectrumExporter:
             f"{wavelength:.12g}\t{intensity:.12g}"
             for wavelength, intensity in zip(request.wavelengths, frame.values)
         )
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                "w",
-                newline="",
-                encoding="gb18030",
-                dir=request.path.parent,
-                prefix=f".{request.path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                temporary = Path(handle.name)
-                handle.write("\r\n".join(lines))
-                handle.write("\r\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, request.path)
-            result = ExportResult(request.path, request.path.stat().st_size)
-            self.verify(result, len(frame.values))
-            return result
-        finally:
-            if temporary is not None and temporary.exists():
-                temporary.unlink(missing_ok=True)
+        return ("\r\n".join(lines) + "\r\n").encode("gb18030")
 
     def verify(self, result: ExportResult, expected_rows: int) -> None:
         if not result.path.is_file() or result.size <= 0:

@@ -1,4 +1,4 @@
-OceanLab 2.1.2 Windows 7 x64 Legacy Edition
+OceanLab 2.1.5 Windows 7 x64 Legacy Edition
 ================================================
 
 Compatibility
@@ -13,6 +13,33 @@ untrusted networks.
 
 Unlike Python 3.8, this runtime does not require the Windows 7 KB2533623 update
 for its DLL loading behavior. Windows 7 Service Pack 1 is still recommended.
+
+Operation and performance (2.1.5)
+---------------------------------
+Compare the displayed exposure and scan count with the next acquisition.
+Preview the filename and open the output folder after saving. Processing
+shows BG details and invalid point counts. For two-column BG files, only
+the wavelength grid can be checked. Compare original BG and sample spectra
+in a separate snapshot window. Live frames leave historical plots intact.
+PL and AB reuse calculated curves for selection and color changes.
+Imports of eight or more files can be stopped between files.
+
+Reliability fixes (2.1.4)
+-------------------------
+Raw saves freeze the frame before the file dialog and verify the full file.
+Filename exposure and scan count come from that frame. Live plots expand
+to include out-of-range data. PL readouts follow a visible, valid curve.
+
+Live processing reference (2.1.3)
+---------------------------------
+After connecting, use the Processing tab to select a raw TXT or CSV BG file
+or record the current spectrum as the reference. Match the wavelength grid
+and acquisition settings to the sample. The selection lasts only for this session.
+
+Filename separator (2.1.3)
+--------------------------
+The optional trailing number uses the -No prefix after the variable:
+sample-No01. With no trailing number, no -No prefix is added.
 
 Pause / Cancel (2.1.2)
 ----------------------
@@ -53,8 +80,8 @@ Previous Tauc preferences retain the direct mode.
 Getting Started
 ---------------
 1. Fully extract the ZIP archive. Do not run it from an archive preview window.
-2. Keep OceanLab-2.1.2.exe and all adjacent files and directories together.
-3. Double-click OceanLab-2.1.2.exe.
+2. Keep OceanLab-2.1.5.exe and all adjacent files and directories together.
+3. Double-click OceanLab-2.1.5.exe.
 4. Simulation mode does not require OceanDirect.
 
 OceanLab automatically checks C:\OceanDirect and the common 64-bit
@@ -83,7 +110,7 @@ Runtime log:   %TEMP%\OceanLab\OceanLab.log
 
 Build Information
 -----------------
-Application: OceanLab 2.1.2
+Application: OceanLab 2.1.5
 Runtime:     CPython 3.7.9 x64
 Packager:    PyInstaller 5.13.2
 Target:      Windows 7 x64 Legacy

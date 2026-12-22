@@ -193,8 +193,28 @@ class SpectrumPlot:
         x_label: str = "波长 (nm)",
         preferred_y_bounds: tuple[float, float] | None = None,
     ) -> None:
-        preferred_bounds_changed = preferred_y_bounds != self.preferred_y_bounds
         next_series = [item for item in series if item.visible]
+        # A nominal range (e.g. 0–100 %T) is a starting view, not a data limit.
+        # Keep a manually selected Y range while new frames arrive in the same mode.
+        follow_default = (
+            y_label != self.y_label or self.preferred_y_bounds is None or preferred_y_bounds is None
+            or (self.y_min, self.y_max) == self.preferred_y_bounds
+        )
+        if preferred_y_bounds is not None:
+            lo, hi = preferred_y_bounds
+            for item in next_series:
+                for value in item.values:
+                    if math.isfinite(value):
+                        if value < lo:
+                            lo = value
+                        elif value > hi:
+                            hi = value
+            margin = (hi - lo) * 0.04
+            preferred_y_bounds = (
+                lo - margin if lo < preferred_y_bounds[0] else lo,
+                hi + margin if hi > preferred_y_bounds[1] else hi,
+            )
+        preferred_bounds_changed = preferred_y_bounds != self.preferred_y_bounds
         style_only = (
             len(next_series) == len(self.series)
             and self._drawn_view_bounds == (self.x_min, self.x_max, self.y_min, self.y_max)
@@ -216,7 +236,7 @@ class SpectrumPlot:
         self.x_label = x_label
         self.y_label = y_label
         self.preferred_y_bounds = preferred_y_bounds
-        if preferred_bounds_changed:
+        if preferred_bounds_changed and follow_default:
             if preferred_y_bounds is None:
                 self.y_min = None
                 self.y_max = None
@@ -862,6 +882,11 @@ class SpectrumPlot:
                 font=axis_tick_font,
                 tags="y_tick_label",
             )
+
+        reference_level = {"透过率 (%)": 100.0, "吸光度 (A)": 0.0}.get(self.y_label)
+        if reference_level is not None and ymin < reference_level < ymax:
+            y = py(reference_level)
+            c.create_line(left, y, right, y, fill="#64748b", dash=(6, 4), tags="reference_level")
 
         max_points = max(300, int(right - left) // 2)
         for series_index, item in enumerate(self.series):

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterable
 
-from ..domain.result_processing import calculate_absorbance, calculate_tauc, wavelength_axes_match
+from ..domain.result_processing import calculate_absorbance, calculate_tauc, photon_energy_ev, wavelength_axes_match
 from ..domain.results import AbsorbanceDataset, AbsorbanceSampleEntry, ImportedSpectrum, PlotSeries
 from ..domain.signal_offset import SignalOffset, assess_signal, same_acquisition
 from statistics import median
@@ -38,6 +38,7 @@ class HistoricalAbsorbanceService:
     def __init__(self, importer: SpectrumImporter, automatic_offsets: bool = True):
         self.importer = importer
         self.automatic_offsets = automatic_offsets
+        self._plot_cache = None
         self.groups: list[AbsorbanceAnalysisGroup] = []
         self.current_group_id = ""
         self.active_id: str | None = None
@@ -168,6 +169,8 @@ class HistoricalAbsorbanceService:
         if spectrum is None:
             raise ValueError("本组信号已移除。")
         assessment = assess_signal(spectrum.raw)
+        if not assessment.suspected_offset:
+            return assessment, None, "无可靠的同组平台基准，请填写已确认的数值"
         candidates = []
         for key, name, other in signals:
             if key == signal_id or not same_acquisition(spectrum, other):
@@ -175,7 +178,7 @@ class HistoricalAbsorbanceService:
             info = assess_signal(other.raw)
             if info.plateau is not None and info.negative_run < 20:
                 candidates.append((info.plateau, name))
-        if not assessment.suspected_offset or not candidates:
+        if not candidates:
             return assessment, None, "无可靠的同组平台基准，请填写已确认的数值"
         target = median(value for value, _name in candidates)
         # Inconsistent peer plateaus cannot serve as a single baseline.
@@ -267,13 +270,38 @@ class HistoricalAbsorbanceService:
         group.visible = True
 
     def clear(self) -> None:
+        self._plot_cache = None
         self.groups.clear()
         self.active_id = None
         self._next_group_number = 1
         self.create_group()
 
     def build_plot(self, absorbance: bool, tauc: bool = False, correction_overrides=None,
-                   tauc_exponent: float = 2.0) -> AbsorbancePlotResult:
+                   tauc_exponent: float = 2.0, energy_axis: bool = False) -> AbsorbancePlotResult:
+        # Copy group structure and offsets, retain the immutable spectra by reference.
+        # Dialog previews bypass the main cache and must not change its active item.
+        if correction_overrides is None:
+            key = (absorbance, tauc, tauc_exponent, energy_axis, tuple(
+                (g.group_id, g.name, g.visible, g.reference, tuple(g.offsets.items()),
+                 tuple((e.entry_id, e.display_name, e.spectrum, e.visible) for e in g.entries))
+                for g in self.groups
+            ))
+            if self._plot_cache is None or self._plot_cache[0] != key:
+                self._plot_cache = key, self._calculate_plot(absorbance, tauc, None, tauc_exponent, energy_axis)
+            result, series_ids, rendered_ids = self._plot_cache[1]
+        else:
+            result, series_ids, rendered_ids = self._calculate_plot(
+                absorbance, tauc, correction_overrides, tauc_exponent, energy_axis)
+        active_id = self.active_id if self.active_id in rendered_ids else rendered_ids[0] if rendered_ids else None
+        if correction_overrides is None:
+            self.active_id = active_id
+        colors = {entry.entry_id: entry.color for entry in self.entries}
+        return replace(result, series=tuple(
+            replace(item, active=entry_id == active_id, color=colors[entry_id])
+            for item, entry_id in zip(result.series, series_ids)
+        ))
+
+    def _calculate_plot(self, absorbance, tauc, correction_overrides, tauc_exponent, energy_axis):
         series: list[PlotSeries] = []
         series_ids: list[str] = []
         rendered_ids: list[str] = []
@@ -320,12 +348,18 @@ class HistoricalAbsorbanceService:
                         reasons.append(f"负吸光度 {negative_a} 点，1/2 次方无实数结果")
                 if reasons:
                     signal_warnings.append((name, "、".join(reasons)))
+                axis = sample.wavelengths
+                if energy_axis:
+                    pairs = ((photon_energy_ev(x), y) for x, y in zip(axis, values))
+                    points = sorted((x, y) for x, y in pairs if math.isfinite(x))
+                    axis = tuple(x for x, _ in points)
+                    values = tuple(y for _, y in points)
                 if any(math.isfinite(value) for value in values):
                     rendered_ids.append(entry.entry_id)
                 else:
                     skipped.append((name, "全部计算点无效，请检查本组 BG 和样品"))
                 series_ids.append(entry.entry_id)
-                series.append(PlotSeries(name, sample.wavelengths, values, entry.color, metadata=sample.metadata + (
+                series.append(PlotSeries(name, axis, values, entry.color, metadata=sample.metadata + (
                     ("Source file", str(sample.source_path)),
                     ("Group", group.name),
                     ("BG", str(group.reference.source_path)),
@@ -346,8 +380,5 @@ class HistoricalAbsorbanceService:
                      "-log10((sample + sample_offset) / (BG + BG_offset))" if absorbance else
                      "(sample + sample_offset) / (BG + BG_offset) * 100"),
                 )))
-        active_id = self.active_id if self.active_id in rendered_ids else rendered_ids[0] if rendered_ids else None
-        if correction_overrides is None:
-            self.active_id = active_id
-        series = [replace(item, active=entry_id == active_id) for item, entry_id in zip(series, series_ids)]
-        return AbsorbancePlotResult(tuple(series), tuple(skipped), tuple(invalid_counts), tuple(signal_warnings))
+        result = AbsorbancePlotResult(tuple(series), tuple(skipped), tuple(invalid_counts), tuple(signal_warnings))
+        return result, tuple(series_ids), tuple(rendered_ids)

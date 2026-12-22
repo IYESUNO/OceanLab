@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ..history_widgets import EllipsisLabel
+
 
 def build_header(app, root) -> None:
     padding = (10, 6, 10, 6) if app.compact_layout else (18, 10, 18, 10)
@@ -25,7 +27,6 @@ def build_footer(app, root) -> None:
     padding = (10, 1, 10, 4) if app.compact_layout else (16, 2, 16, 9)
     footer = app.ttk.Frame(root, padding=padding)
     footer.pack(fill="x")
-    app.ttk.Label(footer, textvariable=app.status_var, style="Footer.TLabel").pack(side="left")
     sdk_area = app.ttk.Frame(footer)
     sdk_area.pack(side="right")
     app.ttk.Label(sdk_area, textvariable=app.sdk_footer_var, style="Footer.TLabel").pack(side="left")
@@ -37,3 +38,6 @@ def build_footer(app, root) -> None:
     )
     if not app.sdk_validator(app.sdk_home):
         app.sdk_select_button.pack(side="left", padx=(8, 0))
+    status = EllipsisLabel(footer, textvariable=app.status_var, style="Footer.TLabel")
+    status.pack(side="left", fill="x", expand=True, padx=(0, 10))
+    app.attach_tooltip(status, app.status_var.get, max_width=None)
