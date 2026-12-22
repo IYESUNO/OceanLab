@@ -1,11 +1,10 @@
 """Read-only feedback for the displayed frame, acquisition presets and save target."""
 from __future__ import annotations
 
-import os
 from datetime import datetime
 from decimal import Decimal, DecimalException
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from ..config import SAVE_FORMAT_TXT
 from .history_widgets import EllipsisLabel
@@ -36,17 +35,6 @@ class LiveInfo:
         self.filename.pack(fill="x", pady=(4, 0))
         self.app.attach_tooltip(self.filename, self.filename_hint, max_width=None)
 
-    def build_folder_button(self, parent):
-        self.folder_button = ttk.Button(parent, text="打开目录", style="Tool.TButton", command=self.open_folder)
-        self.folder_button.grid(row=0, column=2, sticky="ew", padx=(8, 0))
-        self.app.attach_tooltip(self.folder_button, lambda: str(self.folder() or "请先设置保存目录或保存一份光谱"))
-
-    def folder(self):
-        app = self.app
-        configured = app.save_directory_var.get().strip()
-        last = self.saved_paths.get(app._active_integration_preset)
-        return Path(configured) if configured else last.parent if last else None
-
     def record_save(self, preset_index, frame, path):
         self.saved_paths[preset_index] = path
         self.saved_frames[preset_index] = frame
@@ -55,17 +43,6 @@ class LiveInfo:
     def matches_saved_frame(self, preset_index):
         return (preset_index not in self.saved_frames
                 or self.saved_frames[preset_index] is self.app.spectrum_service.current)
-
-    def open_folder(self):
-        folder = self.folder()
-        if folder is None:
-            return
-        try:
-            if not folder.is_dir():
-                raise FileNotFoundError(f"保存目录不可用：{folder}")
-            os.startfile(str(folder.resolve()))
-        except OSError as exc:
-            messagebox.showerror("无法打开保存目录", str(exc), parent=self.app.root)
 
     def filename_hint(self):
         app = self.app
@@ -153,4 +130,3 @@ class LiveInfo:
         if text != app.save_context_var.get():
             self.filename.configure(style="RunActive.TLabel" if app.save_verified and saved else "Hint.TLabel")
             app.save_context_var.set(text)
-        self.folder_button.configure(state="normal" if self.folder() else "disabled")

@@ -628,7 +628,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         app.enter_simulation_mode()
         self.select_workspace("采集")
         info = app.live_info
-        self.assertTrue(info.folder_button.instate(["disabled"]))
+        self.assertIn("保存时选择位置", info.filename_hint())
         app.integration_var.set("500")
         app.averages_var.set("3")
         app.base_name_var.set("薄膜")
@@ -646,15 +646,13 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.root.update_idletasks()
         filename = "薄膜-No02-100ms-1times_001.txt"
         self.assertIn(filename, app.save_context_var.get())
-        app.save_csv()
+        self.assertIn(self.temp_dir.name, info.filename_hint())
+        app.save_button.invoke()
         self.root.update_idletasks()
         saved = Path(self.temp_dir.name) / filename
         self.assertTrue(saved.exists())
         self.assertEqual(info.filename_hint(), str(saved.resolve()))
         self.assertIn("已保存", app.save_context_var.get())
-        with mock.patch("os.startfile", create=True) as opened:
-            info.folder_button.invoke()
-            opened.assert_called_once_with(str(saved.parent.resolve()))
         app.accept_spectrum(app.raw_spectrum, time.time(), replace(app.frame_context, integration_us=500000, averages=3))
         self.root.update_idletasks()
         self.assertNotIn("与当前帧不同", info.next_capture.get())
@@ -676,6 +674,9 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertEqual(app.integration_spin.winfo_rootx(), app.averages_spin.winfo_rootx())
         self.assertGreater(app.live_info.filename.winfo_height(), 1)
         self.assertLess(app.live_info.filename.winfo_rooty(), app.save_button.winfo_rooty())
+        row = app.save_button.master
+        self.assertCountEqual(row.winfo_children(), [app.save_settings_button, app.save_button])
+        self.assertEqual(app.save_button.winfo_x() + app.save_button.winfo_width(), row.winfo_width())
 
     def test_saved_continuous_path_does_not_label_a_restored_single_frame(self):
         app = self.app
@@ -1556,7 +1557,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertFalse(hasattr(self.app, "dark_button"))
         self.assertFalse(hasattr(self.app, "clear_dark_button"))
         self.assertNotIn("暗谱扣除", self.app.mode_combo.cget("values"))
-        self.assertEqual(self.app.processing_clear_baselines_button.cget("text"), "清除 AB 参考")
+        self.assertEqual(self.app.processing_clear_baselines_button.cget("text"), "清除 BG")
         self.assertIn(TAUC_DIRECT, self.app.ab_mode_combo.cget("values"))
         self.assertIn(TAUC_INDIRECT, self.app.ab_mode_combo.cget("values"))
         self.assertEqual(self.app.ab_wavelength_axis_button.cget("text"), "nm")
@@ -1570,7 +1571,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.assertIn("吸光度 (A)", self.app.mode_combo.cget("values"))
         self.assertIn(TAUC_DIRECT, self.app.mode_combo.cget("values"))
         self.assertIn(TAUC_INDIRECT, self.app.mode_combo.cget("values"))
-        self.assertEqual(self.app.processing_reference_button.cget("text"), "记录 AB 参考")
+        self.assertEqual(self.app.processing_reference_button.cget("text"), "用当前光谱作 BG")
         self.assertEqual(str(self.app.pl_turbo_check.cget("state")), "normal")
 
     def test_device_options_match_oceanview_defaults_after_sync(self) -> None:
@@ -1649,7 +1650,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.app.refresh_plot()
         self.assertTrue(self.app.plot.values)
         self.assertAlmostEqual(max(self.app.plot.values), 1.0)
-        self.assertEqual(self.app.baseline_state_var.get(), "参考谱：未记录")
+        self.assertEqual(self.app.baseline_state_var.get(), "尚未设置 BG")
         self.assertIsNone(self.app.spectrum_service.baselines.dark)
         reference = [value + 1000.0 for value in self.app.raw_spectrum]
         self.app.accept_spectrum(reference, time.time())
@@ -1663,7 +1664,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.app.mode_var.set("吸光度 (A)")
         self.app.refresh_plot()
         self.assertAlmostEqual(self.app.plot.values[0], 0.3010299957)
-        self.assertEqual(self.app.baseline_state_var.get(), "参考谱：已记录")
+        self.assertEqual(self.app.baseline_state_var.get(), "BG 来源：现场采集")
         self.app.mode_var.set("Tauc 计算结果")
         self.app.refresh_plot()
         self.assertEqual(self.app.plot.y_label, "Tauc (A·eV)²")
@@ -1671,7 +1672,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         expected_tauc = (0.3010299957 * photon_energy_ev(self.app.wavelengths[0])) ** 2
         self.assertAlmostEqual(self.app.plot.values[0], expected_tauc)
         self.app.clear_baselines()
-        self.assertEqual(self.app.baseline_state_var.get(), "参考谱：未记录")
+        self.assertEqual(self.app.baseline_state_var.get(), "尚未设置 BG")
         self.assertEqual(self.app.processing_reference_button.cget("style"), "TButton")
         self.assertEqual(self.app.baseline_state_label.cget("style"), "BaselineEmpty.TLabel")
         self.assertFalse(self.app.plot.values)
@@ -1679,6 +1680,59 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
     def choose_processing_bg(self, path):
         with mock.patch("tkinter.filedialog.askopenfilename", return_value=str(path)):
             self.app.processing_reference_file_button.invoke()
+
+    def test_processing_bg_sources_and_actions_follow_first_frame_and_clear(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("处理")
+        self.switch_to("预设2")
+        current, load = app.processing_reference_button, app.processing_reference_file_button
+        compare, clear = app.processing_preview_button, app.processing_clear_baselines_button
+        self.assertEqual([w.cget("text") for w in (current, load, compare, clear)],
+                         ["用当前光谱作 BG", "从文件载入 BG…", "对比样品与 BG…", "清除 BG"])
+        self.assertEqual([int(w.grid_info()["row"]) for w in (current, load, compare, clear)], [0, 0, 1, 1])
+        self.assertTrue(current.instate(["disabled"]))
+        self.assertTrue(load.instate(["!disabled"]))
+        path = Path(self.temp_dir.name) / "底谱.txt"
+        path.write_text("".join(f"{x},100\n" for x in app.wavelengths), encoding="utf-8")
+        self.choose_processing_bg(path)
+        self.assertIn("等待采集验证 BG", app.baseline_state_var.get())
+        self.assertTrue(clear.instate(["!disabled"]))
+        self.assertTrue(compare.instate(["disabled"]))
+        app.accept_spectrum([30.] * len(app.wavelengths), time.time())
+        self.assertTrue(compare.instate(["!disabled"]))
+        frame = app.spectrum_service.current
+        with mock.patch.object(app.worker, "send") as send:
+            current.invoke()
+            send.assert_not_called()
+        self.assertIs(app.spectrum_service.baselines.reference, frame)
+        self.assertIsNone(app.spectrum_service.reference_file)
+        clear.invoke()
+        self.assertTrue(compare.instate(["disabled"]))
+        self.assertTrue(clear.instate(["disabled"]))
+        self.assertIs(app.spectrum_service.current, frame)
+        self.assertTrue(path.exists())
+
+    def test_plot_double_click_resets_processing_range_fields_and_preserves_export(self):
+        app = self.app
+        app.enter_simulation_mode()
+        self.select_workspace("处理")
+        app.xmin_var.set("400")
+        app.xmax_var.set("600")
+        app.apply_range()
+        before = app.displayed_export_curves()
+        left, top, right, bottom = app.plot._plot_rect
+        y_min, y_max = app.plot.current_y_bounds()
+        event = SimpleNamespace(x=right - 24, y=top + 12, delta=120, state=0)
+        app.plot.on_mousewheel(event)
+        app.plot.draw()
+        self.assertLess(app.plot.x_max - app.plot.x_min, 200)
+        self.assertLess(app.plot.y_max - app.plot.y_min, y_max - y_min)
+        app.plot.on_double_click(event)
+        self.assertEqual(app.plot.current_x_bounds(), app.plot.full_x_bounds())
+        self.assertEqual(app.xmin_var.get(), f"{app.device_info.wavelength_min:.0f}")
+        self.assertEqual(app.xmax_var.get(), f"{app.device_info.wavelength_max:.0f}")
+        self.assertEqual(before, app.displayed_export_curves())
 
     def test_processing_feedback_distinguishes_missing_bg_partial_and_invalid_points(self):
         app = self.app
@@ -1796,7 +1850,7 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.app.accept_spectrum(self.app.raw_spectrum, time.time(), replace(self.app.frame_context, averages=3))
         self.assertIsNone(self.app.spectrum_service.reference_file)
         self.assertIsNone(self.app.reference_spectrum)
-        self.assertEqual(self.app.baseline_state_var.get(), "参考谱：未记录")
+        self.assertEqual(self.app.baseline_state_var.get(), "尚未设置 BG")
 
     def test_processing_indirect_tauc_export_preserves_negative_a_gap(self):
         self.app.enter_simulation_mode()

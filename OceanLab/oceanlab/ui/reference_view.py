@@ -60,7 +60,7 @@ def live_bg(app):
 def describe_bg(app):
     bg = live_bg(app)
     if bg is None:
-        return "可记录当前帧，或选择原始 TXT / CSV 文件。", ""
+        return "先采集背景，或载入原始 TXT / CSV 光谱。", ""
     if not app.spectrum_service.baselines.reference:
         status = "波长一致，待首帧核对参数"
     elif not bg.settings:
@@ -84,7 +84,7 @@ def processing_feedback(app, values):
     elif app.mode_var.get() == "峰值归一化" and not values:
         title, hint = "无法归一化", "当前光谱没有可用的正峰值"
     elif not values:
-        title, hint = "已有样品，缺少 BG 参考", "请记录 AB 参考或选择 BG 文件"
+        title, hint = "已有样品，缺少 BG 参考", "请从文件载入 BG，或采集背景后用当前光谱作 BG"
     else:
         invalid = sum(not math.isfinite(value) for value in values)
         if invalid == len(values):

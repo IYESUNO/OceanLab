@@ -358,7 +358,7 @@ class OceanLabApp:
         )
         self.saturation_var = tk.StringVar(value="饱和度: —")
         self.settings_state_var = tk.StringVar(value="连接仪器或进入模拟模式后可应用参数")
-        self.baseline_state_var = tk.StringVar(value="参考谱：未记录")
+        self.baseline_state_var = tk.StringVar(value="尚未设置 BG")
         self.pl_status_var = tk.StringVar(value="尚未选择 PL 文件")
         self.pl_background_status_var = tk.StringVar(value="未选择（显示原始 PL）")
         self.ab_reference_status_var = tk.StringVar(value="未选择")
@@ -1013,7 +1013,6 @@ class OceanLabApp:
             command=self.save_csv,
         )
         self.save_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self.live_info.build_folder_button(save_button_row)
 
         toolbar = self.ttk.Frame(main, style="Card.TFrame")
         self.plot_toolbar = toolbar
@@ -1021,14 +1020,14 @@ class OceanLabApp:
         self.plot_tool_buttons = {}
         self.plot_toolbar_images = []
         plot_tools = (
-            ("缩到最小", "zoom_out_to_max_128px.png", "\ue9a6", self.reset_plot_view, None),
+            ("恢复完整范围（双击绘图区空白处）", "zoom_out_to_max_128px.png", "\ue9a6", self.reset_plot_view, None),
             ("合适的大小", "fit_to_window_128px.png", "\ue759", self.fit_plot_both, None),
             ("合适的高度", "scale_height_128px.png", "\ue746", self.fit_plot_height, None),
             ("手动设置数值范围", "numeric_range_128px.png", "\ue8ef", self.open_plot_range_dialog, None),
-            ("放大", "zoom_in_128px.png", "\ue8a3", lambda: self.toggle_plot_mode("zoom_in"), "zoom_in"),
-            ("缩小", "zoom_out_128px.png", "\ue71f", lambda: self.toggle_plot_mode("zoom_out"), "zoom_out"),
+            ("点击放大\n滚轮同时缩放两轴，Ctrl + 滚轮只缩放 X 轴，Shift + 滚轮只缩放 Y 轴。", "zoom_in_128px.png", "\ue8a3", lambda: self.toggle_plot_mode("zoom_in"), "zoom_in"),
+            ("点击缩小\n在 X 或 Y 轴刻度上滚动可单独缩放该轴。", "zoom_out_128px.png", "\ue71f", lambda: self.toggle_plot_mode("zoom_out"), "zoom_out"),
             ("手动选择缩放范围", "manual_zoom128px.png", "\ue71e", lambda: self.toggle_plot_mode("select"), "select"),
-            ("打开/关闭拖拽模式", "drag_128px.png", "\ue815", lambda: self.toggle_plot_mode("drag"), "drag"),
+            ("左键平移模式（任意工具下可按住中键拖动）", "drag_128px.png", "\ue815", lambda: self.toggle_plot_mode("drag"), "drag"),
             ("添加并拖动十字架", "crosshair_128px.png", "⌖", lambda: self.toggle_plot_mode("crosshair"), "crosshair"),
         )
         for tooltip, icon_file, fallback_icon, command, mode in plot_tools:
@@ -1139,6 +1138,7 @@ class OceanLabApp:
         self.plot.crosshair_callback = self.update_crosshair_readout
         self.plot.limit_callback = lambda: self.status_var.set("已达到最大显示范围")
         self.plot.mode_callback = self.update_plot_mode_buttons
+        self.plot.reset_callback = self.reset_plot_view
         self.plot.set_interaction_mode("normal")
 
         cursor_bar = self.ttk.Frame(metrics, style="Card.TFrame")
@@ -2294,7 +2294,6 @@ class OceanLabApp:
         self.live_info.schedule()
         state = "normal" if enabled else "disabled"
         for widget in (
-            self.processing_reference_button,
             self.processing_reference_file_button,
             self.range_button,
         ):
@@ -2607,6 +2606,7 @@ class OceanLabApp:
             self.raw_spectrum = []
             self.frame_context = None
             self.spectrum_service.current = None
+            self.update_baseline_state()
             self.last_timestamp = None
             self._displayed_single_capture_id = None
             self.refresh_save_verification_state()
@@ -2878,6 +2878,9 @@ class OceanLabApp:
     def reset_plot_view(self) -> None:
         self.plot.set_interaction_mode("normal")
         self.plot.reset_view()
+        if self.plot.cursor_index is None:
+            self.cursor_position_var.set("")
+            self.cursor_var.set("光标: —")
         if not self.device_info or self.current_workspace() not in ("采集", "处理"):
             return
         if self.x_axis_var.get() == "像素索引":
@@ -3524,9 +3527,10 @@ class OceanLabApp:
         return reference.timestamp if reference and self.spectrum_service.reference_file is None else None
 
     def accept_processing_frame(self, frame: SpectrumFrame) -> tuple[str, ...]:
+        first_frame = self.spectrum_service.current is None
         previous = self.spectrum_service.baselines.reference
         cleared = self.spectrum_service.accept(frame, self.wavelengths)
-        if cleared or previous is not self.spectrum_service.baselines.reference:
+        if first_frame or cleared or previous is not self.spectrum_service.baselines.reference:
             self.update_baseline_state()
         return cleared
 
@@ -3558,14 +3562,14 @@ class OceanLabApp:
             return
         self.spectrum_service.capture_reference()
         self.mark_save_pending()
-        self.status_var.set("已记录参考谱")
+        self.status_var.set("已将当前光谱设为 BG")
         self.update_baseline_state()
         self.refresh_plot()
 
     def clear_baselines(self) -> None:
         self.spectrum_service.clear_baselines()
         self.mark_save_pending()
-        self.status_var.set("已清除参考谱")
+        self.status_var.set("已清除实时处理的 BG")
         self.update_baseline_state()
         self.refresh_plot()
 
@@ -3575,22 +3579,23 @@ class OceanLabApp:
         summary, self.bg_details = describe_bg(self)
         self.bg_info_var.set(summary)
         available = self.controls_enabled and (source is not None or reference_recorded)
-        for button in (self.processing_clear_baselines_button, self.processing_preview_button):
-            button.configure(state="normal" if available else "disabled")
+        has_frame = self.spectrum_service.current is not None
+        self.processing_clear_baselines_button.configure(state="normal" if available else "disabled")
+        self.processing_preview_button.configure(state="normal" if available and has_frame else "disabled")
         if source:
             prefix = "BG 文件" if reference_recorded else "等待采集验证 BG"
             self.baseline_state_var.set(f"{prefix}：{source.source_path.name}")
         else:
-            self.baseline_state_var.set("参考谱：已记录" if reference_recorded else "参考谱：未记录")
+            self.baseline_state_var.set("BG 来源：现场采集" if reference_recorded else "尚未设置 BG")
         if hasattr(self, "baseline_state_label"):
             self.baseline_state_label.configure(
                 style="BaselineReady.TLabel" if reference_recorded else "BaselineEmpty.TLabel"
             )
             self.processing_reference_button.configure(
+                state="normal" if self.controls_enabled and has_frame else "disabled",
                 style="Selected.TButton" if reference_recorded and not source else "TButton"
             )
             self.processing_reference_file_button.configure(
-                text="更换 BG 文件…" if source else "选择 BG 文件…",
                 style="Selected.TButton" if source else "TButton",
             )
 

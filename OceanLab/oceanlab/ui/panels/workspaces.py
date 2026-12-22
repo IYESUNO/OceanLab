@@ -7,7 +7,7 @@ from ..history_widgets import EllipsisLabel
 
 
 def build_processing_workspace(app, parent) -> None:
-    app.ttk.Label(parent, text="实时光谱处理", style="Section.TLabel").pack(anchor="w")
+    app.ttk.Label(parent, text="BG 参考", style="Section.TLabel").pack(anchor="w")
     app.baseline_state_label = EllipsisLabel(
         parent,
         textvariable=app.baseline_state_var,
@@ -21,17 +21,25 @@ def build_processing_workspace(app, parent) -> None:
     app.attach_tooltip(app.bg_info_label, lambda: app.bg_details or app.bg_info_var.get(), max_width=None)
     capture_row = app.ttk.Frame(parent, style="Card.TFrame")
     capture_row.pack(fill="x")
-    app.processing_reference_button = app.ttk.Button(capture_row, text="记录 AB 参考", command=app.capture_reference)
+    app.processing_reference_button = app.ttk.Button(capture_row, text="用当前光谱作 BG", command=app.capture_reference)
     capture_row.columnconfigure((0, 1), weight=1, uniform="reference")
     app.processing_reference_button.grid(row=0, column=0, sticky="ew", padx=(0, 3))
     app.processing_reference_file_button = app.ttk.Button(
-        capture_row, text="选择 BG 文件…", command=app.select_processing_reference_file,
+        capture_row, text="从文件载入 BG…", command=app.select_processing_reference_file,
     )
     app.processing_reference_file_button.grid(row=0, column=1, sticky="ew", padx=(3, 0))
-    app.processing_preview_button = app.ttk.Button(capture_row, text="原谱对照…", command=lambda: show_reference(app))
-    app.processing_preview_button.grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=(5, 0))
-    app.processing_clear_baselines_button = app.ttk.Button(capture_row, text="清除 AB 参考", command=app.clear_baselines)
-    app.processing_clear_baselines_button.grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=(5, 0))
+    app.processing_preview_button = app.ttk.Button(
+        capture_row, text="对比样品与 BG…", style="Tool.TButton", command=lambda: show_reference(app),
+    )
+    app.processing_preview_button.grid(row=1, column=0, sticky="ew", padx=(0, 3), pady=(8, 0))
+    app.processing_clear_baselines_button = app.ttk.Button(
+        capture_row, text="清除 BG", style="Tool.TButton", command=app.clear_baselines,
+    )
+    app.processing_clear_baselines_button.grid(row=1, column=1, sticky="ew", padx=(3, 0), pady=(8, 0))
+    app.attach_tooltip(app.processing_reference_button, "先采集背景，再将当前这一帧设为 BG。点击不会启动新采集。")
+    app.attach_tooltip(app.processing_reference_file_button, "选择原始 TXT 或 CSV 光谱。通过校验后替换当前 BG。")
+    app.attach_tooltip(app.processing_preview_button, "设置 BG 并采集样品后，可叠加查看两条原始光谱。只查看，不扣除背景。")
+    app.attach_tooltip(app.processing_clear_baselines_button, "仅清除实时处理使用的 BG。保留原始文件和历史分析组。")
 
     app.ttk.Separator(parent).pack(fill="x", pady=12)
     app.ttk.Label(parent, text="显示方式", style="Section.TLabel").pack(anchor="w", pady=(0, 6))

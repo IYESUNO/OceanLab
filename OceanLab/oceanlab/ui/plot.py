@@ -6,6 +6,7 @@ from tkinter import font as tkfont
 
 from ..domain.results import PlotSeries
 
+
 class SpectrumPlot:
     BG = "#ffffff"
     GRID = "#d7dee8"
@@ -42,13 +43,13 @@ class SpectrumPlot:
         self._overlay_drag_preview = False
         self.crosshair_drag_preview_enabled = True
         self.limit_callback = None
+        self.reset_callback = None
         self._plot_rect: tuple[float, float, float, float] | None = None
         self._legend_rects: list[tuple[float, float, float, float]] = []
         self._current_y_bounds: tuple[float, float] | None = None
-        self._drag_start_x: int | None = None
-        self._drag_start_bounds: tuple[float, float] | None = None
-        self._drag_start_y: int | None = None
-        self._drag_start_y_bounds: tuple[float, float] | None = None
+        self._full_auto_y_bounds: tuple[float, float] | None = None
+        self._pan_origin = None
+        self._cursor_before_click = None
         self._selection_start: tuple[int, int] | None = None
         self._dragging = False
         self.interaction_mode = "normal"
@@ -58,6 +59,7 @@ class SpectrumPlot:
         self._pending_canvas_size: tuple[int, int] | None = None
         self._resize_draw_after_id: str | None = None
         self._interaction_draw_after_id: str | None = None
+        self._wheel_anchor = None
         self._legend_resize_after_id: str | None = None
         self._axis_tick_font = tkfont.Font(root=canvas, font=("Segoe UI", 9))
         self._x_title_font = tkfont.Font(root=canvas, font=("Microsoft YaHei UI", 10))
@@ -70,8 +72,12 @@ class SpectrumPlot:
         canvas.bind("<Leave>", self.on_leave)
         canvas.bind("<MouseWheel>", self.on_mousewheel)
         canvas.bind("<ButtonPress-1>", self.on_press)
+        canvas.bind("<Double-Button-1>", self.on_double_click)
         canvas.bind("<B1-Motion>", self.on_drag)
         canvas.bind("<ButtonRelease-1>", self.on_release)
+        canvas.bind("<ButtonPress-2>", self.on_middle_press)
+        canvas.bind("<B2-Motion>", self.on_middle_drag)
+        canvas.bind("<ButtonRelease-2>", self.on_middle_release)
         if self.legend_canvas is not None:
             self.legend_canvas.bind("<Configure>", self.on_legend_canvas_configure)
 
@@ -116,6 +122,8 @@ class SpectrumPlot:
         value = start
         while value <= vmax + step * 0.01:
             ticks.append(value)
+            if value + step <= value:
+                break
             value += step
         return ticks
 
@@ -250,6 +258,7 @@ class SpectrumPlot:
         if style_only:
             self.update_series_styles()
         else:
+            self._full_auto_y_bounds = None
             self.draw()
 
     @staticmethod
@@ -310,16 +319,7 @@ class SpectrumPlot:
         full = self.full_x_bounds()
         if full is None:
             return lo, hi
-        full_lo, full_hi = full
-        full_span = full_hi - full_lo
-        span = min(max(hi - lo, full_span / 1000.0), full_span)
-        if lo < full_lo:
-            lo = full_lo
-            hi = lo + span
-        if hi > full_hi:
-            hi = full_hi
-            lo = hi - span
-        return lo, hi
+        return self.clamp_bounds(lo, hi, *full, min_span=(full[1] - full[0]) / 1000.0)
 
     def visible_data(self) -> tuple[list[float], list[float]]:
         bounds = self.current_x_bounds()
@@ -546,61 +546,95 @@ class SpectrumPlot:
         if mode not in {"normal", "zoom_in", "zoom_out", "select", "drag", "crosshair"}:
             raise ValueError(f"Unsupported plot interaction mode: {mode}")
         self.interaction_mode = mode
-        self._drag_start_x = None
-        self._drag_start_y = None
-        self._drag_start_bounds = None
-        self._drag_start_y_bounds = None
+        self._pan_origin = None
         self._selection_start = None
         self._cursor_dragging = False
         self._crosshair_dragging = False
         self._overlay_drag_preview = False
         self._dragging = False
-        cursor = "fleur" if mode == "drag" else "crosshair" if mode != "normal" else "arrow"
-        self.canvas.configure(cursor=cursor)
+        self._restore_pointer()
         if self.mode_callback:
             self.mode_callback(mode)
 
-    def zoom_x(self, factor: float, center: float | None = None, redraw: bool = True) -> None:
+    def _restore_pointer(self):
+        mode = self.interaction_mode
+        self.canvas.configure(cursor="fleur" if mode == "drag" else "arrow" if mode == "normal" else "crosshair")
+
+    def current_y_bounds(self):
+        # Several wheel events may arrive before the pending Canvas redraw.
+        if self.y_min is not None and self.y_max is not None and self.y_max > self.y_min:
+            return self.y_min, self.y_max
+        return self._current_y_bounds
+
+    def zoom_x(self, factor: float, center: float | None = None, redraw: bool = True) -> bool:
         bounds = self.current_x_bounds()
+        if bounds is None or bounds[1] <= bounds[0]:
+            return False
+        lo, hi = bounds
+        if factor < 1:
+            full_lo, full_hi = self.full_x_bounds()
+            factor = min(1.0, max(factor, (full_hi - full_lo) / 1000 / (hi - lo)))
+        center = center if center is not None else (lo + hi) / 2.0
+        new_lo = center - (center - lo) * factor
+        new_hi = center + (hi - center) * factor
+        new_bounds = self.clamp_x_bounds(new_lo, new_hi)
+        if new_bounds == bounds:
+            return False
+        self.x_min, self.x_max = new_bounds
+        if redraw:
+            self.draw()
+        return True
+
+    def zoom_y(self, factor: float, center: float | None = None, redraw: bool = True) -> bool:
+        bounds = self.current_y_bounds()
         if bounds is None:
-            return
+            return False
         lo, hi = bounds
         center = center if center is not None else (lo + hi) / 2.0
         new_lo = center - (center - lo) * factor
         new_hi = center + (hi - center) * factor
-        self.x_min, self.x_max = self.clamp_x_bounds(new_lo, new_hi)
+        span = new_hi - new_lo
+        if not math.isfinite(span) or span < max(1.0, abs(center)) * 1e-12:
+            return False
+        new_bounds = self.clamp_y_bounds(new_lo, new_hi) if factor > 1 else (new_lo, new_hi)
+        if new_bounds == bounds:
+            return False
+        self.y_min, self.y_max = new_bounds
         if redraw:
             self.draw()
+        return True
 
-    def zoom_y(self, factor: float, center: float | None = None) -> None:
-        if self._current_y_bounds is None:
-            self.draw()
-        if self._current_y_bounds is None:
-            return
-        lo, hi = self._current_y_bounds
-        center = center if center is not None else (lo + hi) / 2.0
-        half = max((hi - lo) * factor / 2.0, 1e-12)
-        self.y_min = center - half
-        self.y_max = center + half
-        self.draw()
+    def _auto_y_bounds(self, lo: float, hi: float) -> tuple[float, float]:
+        minimum_margin = 1.0 if "counts" in self.y_label.lower() else 1e-6
+        if hi <= lo:
+            hi = lo + max(abs(lo) * 0.02, minimum_margin)
+        margin = max((hi - lo) * 0.06, abs(hi) * 0.02, minimum_margin)
+        return (0.0 if lo >= 0 else lo - margin, 0.0 if hi <= 0 else hi + margin)
 
     def maximum_y_bounds(self) -> tuple[float, float] | None:
         if self.preferred_y_bounds is not None:
             return self.preferred_y_bounds
-        finite = [value for item in self.series for value in item.values if math.isfinite(value)]
-        if not finite:
-            return None
-        lo, hi = min(finite), max(finite)
-        if hi <= lo:
-            hi = lo + 1.0
-        span = hi - lo
-        return lo - span * 0.1, hi + span * 0.1
+        # Use the same limits as reset_view, even when X zoom has hidden a peak.
+        if self._full_auto_y_bounds is None:
+            finite = [value for item in self.series for value in item.values if math.isfinite(value)]
+            if not finite:
+                return None
+            self._full_auto_y_bounds = self._auto_y_bounds(min(finite), max(finite))
+        return self._full_auto_y_bounds
+
+    def clamp_y_bounds(self, lo: float, hi: float) -> tuple[float, float]:
+        limits = self.maximum_y_bounds()
+        if limits is None:
+            return self.current_y_bounds() or (lo, hi)
+        return self.clamp_bounds(lo, hi, *limits)
 
     @staticmethod
-    def clamp_bounds(lo: float, hi: float, limit_lo: float, limit_hi: float) -> tuple[float, float]:
+    def clamp_bounds(lo: float, hi: float, limit_lo: float, limit_hi: float,
+                     min_span: float = 0.0) -> tuple[float, float]:
+        """Stop at the full extent, shifting smaller windows intact at each edge."""
         limit_span = limit_hi - limit_lo
-        span = hi - lo
-        if span >= limit_span:
+        span = max(hi - lo, min_span)
+        if span >= limit_span or math.isclose(span, limit_span, rel_tol=1e-12):
             return limit_lo, limit_hi
         if lo < limit_lo:
             lo = limit_lo
@@ -611,35 +645,17 @@ class SpectrumPlot:
         return lo, hi
 
     def zoom_both(self, factor: float, center_x: float, center_y: float) -> bool:
-        x_bounds = self.current_x_bounds()
-        if x_bounds is None:
+        if self.current_x_bounds() is None:
             return False
-        if self._current_y_bounds is None:
+        if self.current_y_bounds() is None:
             self.draw()
-        if self._current_y_bounds is None:
+        if self.current_y_bounds() is None:
             return False
-        xlo, xhi = x_bounds
-        ylo, yhi = self._current_y_bounds
-        new_x = self.clamp_x_bounds(
-            center_x - (center_x - xlo) * factor,
-            center_x + (xhi - center_x) * factor,
-        )
-        new_y = (
-            center_y - (center_y - ylo) * factor,
-            center_y + (yhi - center_y) * factor,
-        )
-        if factor > 1.0:
-            maximum_y = self.maximum_y_bounds()
-            if maximum_y is not None:
-                new_y = self.clamp_bounds(*new_y, *maximum_y)
-        changed = any(
-            not math.isclose(before, after, rel_tol=1e-10, abs_tol=1e-10)
-            for before, after in zip((xlo, xhi, ylo, yhi), (*new_x, *new_y))
-        )
-        self.x_min, self.x_max = new_x
-        self.y_min, self.y_max = new_y
-        self.draw()
-        return changed
+        x_changed = self.zoom_x(factor, center_x, redraw=False)
+        y_changed = self.zoom_y(factor, center_y, redraw=False)
+        if x_changed or y_changed:
+            self.draw()
+        return x_changed or y_changed
 
     def pan_x(self, fraction: float) -> None:
         bounds = self.current_x_bounds()
@@ -777,6 +793,7 @@ class SpectrumPlot:
         self._render_legend(surface, layout, 8, legend_top, width - 8, height - 2)
 
     def draw(self) -> None:
+        wheel_anchor, self._wheel_anchor = self._wheel_anchor, None
         if self._interaction_draw_after_id is not None:
             self.canvas.after_cancel(self._interaction_draw_after_id)
             self._interaction_draw_after_id = None
@@ -800,6 +817,7 @@ class SpectrumPlot:
 
         xs, ys = self.visible_data()
         if not xs:
+            self._current_y_bounds = None
             left = self.PLOT_LEFT
             self._plot_rect = (left, top, right, bottom)
             c.create_rectangle(left, top, right, bottom, fill=self.BG, outline=self.BORDER)
@@ -818,27 +836,35 @@ class SpectrumPlot:
         if x_bounds is None:
             return
         xmin, xmax = x_bounds
-        data_ymin, data_ymax = min(ys), max(ys)
-        minimum_margin = 1.0 if "counts" in self.y_label.lower() else 1e-6
-        if data_ymax <= data_ymin:
-            data_ymax = data_ymin + max(abs(data_ymin) * 0.02, minimum_margin)
-        data_span = data_ymax - data_ymin
-        margin = max(data_span * 0.06, abs(data_ymax) * 0.02, minimum_margin)
         if self.y_min is not None and self.y_max is not None and self.y_max > self.y_min:
             ymin, ymax = self.y_min, self.y_max
-        elif data_ymin >= 0:
-            ymin, ymax = 0.0, data_ymax + margin
-        elif data_ymax <= 0:
-            ymin, ymax = data_ymin - margin, 0.0
         else:
-            ymin, ymax = data_ymin - margin, data_ymax + margin
+            ymin, ymax = self._auto_y_bounds(min(ys), max(ys))
+            if x_bounds == self.full_x_bounds():
+                self._full_auto_y_bounds = (ymin, ymax)
         self._current_y_bounds = (ymin, ymax)
         y_ticks = self.nice_ticks(ymin, ymax, 5)
         y_tick_labels = [f"{tick:.3g}" for tick in y_ticks]
+        if len(set(y_tick_labels)) < len(y_ticks):
+            for precision in range(4, 18):
+                y_tick_labels = [f"{tick:.{precision}g}" for tick in y_ticks]
+                if len(set(y_tick_labels)) == len(y_ticks):
+                    break
         widest_y_tick = max((axis_tick_font.measure(label) for label in y_tick_labels), default=0)
         y_title_right = self.Y_TITLE_X + y_title_font.metrics("linespace") / 2
         left = max(self.PLOT_LEFT, int(y_title_right + 22 + widest_y_tick + 12))
         left = min(left, right - 100)
+
+        # Y tick labels can change the left margin during a two-axis zoom.
+        # Keep the same data X under the pointer even when the plot moves.
+        if wheel_anchor and wheel_anchor[2] == self._drawn_view_bounds:
+            screen_x, data_x, _ = wheel_anchor
+            if self._plot_rect[0] != left and left <= screen_x <= right:
+                span = xmax - xmin
+                lo = data_x - (screen_x - left) / (right - left) * span
+                xmin, xmax = self.clamp_x_bounds(lo, lo + span)
+                self.x_min, self.x_max = xmin, xmax
+                self._drawn_view_bounds = (xmin, xmax, self.y_min, self.y_max)
 
         legend_layout = None
         if self.legend_canvas is None:
@@ -981,7 +1007,8 @@ class SpectrumPlot:
         return
 
     def data_at_pixel(self, x: float, y: float) -> tuple[float, float] | None:
-        if self._plot_rect is None or self._current_y_bounds is None:
+        y_bounds = self.current_y_bounds()
+        if self._plot_rect is None or y_bounds is None:
             return None
         x_bounds = self.current_x_bounds()
         if x_bounds is None:
@@ -990,31 +1017,122 @@ class SpectrumPlot:
         if not (left <= x <= right and top <= y <= bottom) or self._point_in_legend(x, y):
             return None
         xlo, xhi = x_bounds
-        ylo, yhi = self._current_y_bounds
+        ylo, yhi = y_bounds
         data_x = xlo + (x - left) / max(1.0, right - left) * (xhi - xlo)
         data_y = yhi - (y - top) / max(1.0, bottom - top) * (yhi - ylo)
         return data_x, data_y
 
-    def on_mousewheel(self, event) -> None:
-        if self._plot_rect is None or not self.wavelengths:
+    def on_mousewheel(self, event) -> str | None:
+        if (not self._plot_rect or not event.delta or self._pan_origin is not None
+                or self._selection_start is not None or self._point_in_legend(event.x, event.y)):
             return
         left, top, right, bottom = self._plot_rect
-        if not (left <= event.x <= right and top <= event.y <= bottom):
+        x, y = event.x, event.y
+        # The two tick bands take precedence over keyboard modifiers.
+        if left <= x <= right and bottom < y < self._drawn_canvas_size[1]:
+            axes = "x"
+        elif 0 <= x < left and top <= y <= bottom:
+            axes = "y"
+        elif left <= x <= right and top <= y <= bottom:
+            state = getattr(event, "state", 0)
+            axes = "x" if state & 0x0004 else "y" if state & 0x0001 else "xy"
+        else:
             return
         bounds = self.current_x_bounds()
-        if bounds is None:
+        if not bounds or bounds[1] <= bounds[0] or right <= left or bottom <= top:
             return
-        lo, hi = bounds
-        center = lo + (event.x - left) / (right - left) * (hi - lo)
-        self.zoom_x(0.8 if event.delta > 0 else 1.25, center=center, redraw=False)
+        y_bounds = self.current_y_bounds()
+        factor = 0.8 if event.delta > 0 else 1.25
+        x_changed = y_changed = False
+        if "x" in axes:
+            lo, hi = bounds
+            center = lo + (x - left) / (right - left) * (hi - lo)
+            x_changed = self.zoom_x(factor, center, redraw=False)
+        if "y" in axes and y_bounds:
+            lo, hi = y_bounds
+            center = hi - (y - top) / (bottom - top) * (hi - lo)
+            y_changed = self.zoom_y(factor, center, redraw=False)
+        if not (x_changed or y_changed):
+            if factor > 1 and self.limit_callback:
+                self.limit_callback()
+            return "break"
+        # Do not let automatic Y fitting rescale peaks when only X changes.
+        if x_changed and not y_changed and y_bounds:
+            self.y_min, self.y_max = y_bounds
+        self._wheel_anchor = None
+        if axes == "xy" and x_changed:
+            # Use the clamped result when zooming out near a data edge.
+            anchor = self.x_min + (x - left) / (right - left) * (self.x_max - self.x_min)
+            self._wheel_anchor = (x, anchor, (self.x_min, self.x_max, self.y_min, self.y_max))
+        self.request_interaction_draw()
+        return "break"
+
+    def on_double_click(self, event):
+        if self._pan_origin is not None or not self._plot_rect or not self.full_x_bounds():
+            return
+        x, y = event.x, event.y
+        left, top, right, bottom = self._plot_rect
+        if not (left <= x <= right and top <= y <= bottom) or self._point_in_legend(x, y):
+            return
+        # Ignore the cursor overlay created by the first click and the grid.
+        hits = self.canvas.find_overlapping(x - 3, y - 3, x + 3, y + 3)
+        if any("spectrum_line" in self.canvas.gettags(item) for item in hits):
+            self.on_press(event)
+            return
+        if self.interaction_mode == "normal":
+            previous = self._cursor_before_click
+            self.cursor_index = previous if previous is not None and previous < len(self.values) else None
+        if self.reset_callback:
+            self.reset_callback()
+        else:
+            self.reset_view()
+        return "break"
+
+    def _begin_pan(self, event, button):
+        if self._pan_origin is not None or self._cursor_dragging or self._crosshair_dragging or self._selection_start:
+            return
+        if self.data_at_pixel(event.x, event.y) is None:
+            return
+        self._pan_origin = (button, event.x, event.y, self._plot_rect,
+                            self.current_x_bounds(), self.current_y_bounds())
+        self.canvas.configure(cursor="fleur")
+
+    def _pan_to(self, event, button):
+        if self._pan_origin is None or self._pan_origin[0] != button:
+            return
+        _, start_x, start_y, rect, (lo, hi), (ylo, yhi) = self._pan_origin
+        left, top, right, bottom = rect
+        shift = -(event.x - start_x) / max(1.0, right - left) * (hi - lo)
+        new_x = self.clamp_x_bounds(lo + shift, hi + shift)
+        y_shift = (event.y - start_y) / max(1.0, bottom - top) * (yhi - ylo)
+        new_y = self.clamp_y_bounds(ylo + y_shift, yhi + y_shift)
+        if new_x == self.current_x_bounds() and new_y == self.current_y_bounds():
+            return
+        self.x_min, self.x_max = new_x
+        self.y_min, self.y_max = new_y
         self.request_interaction_draw()
 
+    def on_middle_press(self, event):
+        self._begin_pan(event, 2)
+        return "break"
+
+    def on_middle_drag(self, event):
+        self._pan_to(event, 2)
+        return "break"
+
+    def on_middle_release(self, _event):
+        if self._pan_origin is not None and self._pan_origin[0] == 2:
+            self._pan_origin = None
+            self._restore_pointer()
+        return "break"
+
     def on_press(self, event) -> None:
-        if self._plot_rect is None or not self.wavelengths:
+        if self._plot_rect is None or not self.wavelengths or self._pan_origin is not None:
             return
         left, top, right, bottom = self._plot_rect
         if left <= event.x <= right and top <= event.y <= bottom and not self._point_in_legend(event.x, event.y):
             if self.interaction_mode == "normal":
+                self._cursor_before_click = self.cursor_index
                 self._cursor_dragging = True
                 self.canvas.configure(cursor="sb_h_double_arrow")
                 self.set_cursor_from_pixel(event.x, redraw=False)
@@ -1049,11 +1167,7 @@ class SpectrumPlot:
                     tags="zoom_selection",
                 )
                 return
-            self._drag_start_x = event.x
-            self._drag_start_y = event.y
-            self._drag_start_bounds = self.current_x_bounds()
-            self._drag_start_y_bounds = self._current_y_bounds
-            self._dragging = False
+            self._begin_pan(event, 1)
 
     def on_drag(self, event) -> None:
         if self._plot_rect is None:
@@ -1074,25 +1188,14 @@ class SpectrumPlot:
             self._dragging = abs(end_x - start_x) > 3 or abs(end_y - start_y) > 3
             self.canvas.coords("zoom_selection", start_x, start_y, end_x, end_y)
             return
-        if (
-            self.interaction_mode != "drag"
-            or self._drag_start_x is None
-            or self._drag_start_y is None
-            or self._drag_start_bounds is None
-            or self._drag_start_y_bounds is None
-        ):
-            return
-        if abs(event.x - self._drag_start_x) > 2:
-            self._dragging = True
-        lo, hi = self._drag_start_bounds
-        shift = -(event.x - self._drag_start_x) / max(1.0, right - left) * (hi - lo)
-        self.x_min, self.x_max = self.clamp_x_bounds(lo + shift, hi + shift)
-        ylo, yhi = self._drag_start_y_bounds
-        y_shift = (event.y - self._drag_start_y) / max(1.0, bottom - top) * (yhi - ylo)
-        self.y_min, self.y_max = ylo + y_shift, yhi + y_shift
-        self.request_interaction_draw()
+        self._pan_to(event, 1)
 
     def on_release(self, event) -> None:
+        if self._pan_origin is not None:
+            if self._pan_origin[0] == 1:
+                self._pan_origin = None
+                self._restore_pointer()
+            return
         if self.interaction_mode == "normal" and self._cursor_dragging:
             self.set_cursor_from_pixel(event.x, redraw=False)
             self._overlay_drag_preview = False
@@ -1119,11 +1222,8 @@ class SpectrumPlot:
                 self.x_min, self.x_max = self.clamp_x_bounds(min(start[0], end[0]), max(start[0], end[0]))
                 self.y_min, self.y_max = min(start[1], end[1]), max(start[1], end[1])
             self._selection_start = None
-        self._drag_start_x = None
-        self._drag_start_y = None
-        self._drag_start_bounds = None
-        self._drag_start_y_bounds = None
+        else:
+            return
         self._dragging = False
-        cursor = "fleur" if self.interaction_mode == "drag" else "crosshair" if self.interaction_mode != "normal" else "arrow"
-        self.canvas.configure(cursor=cursor)
+        self._restore_pointer()
         self.draw()
