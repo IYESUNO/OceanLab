@@ -25,6 +25,7 @@ class SpectrumService:
     current: SpectrumFrame | None = None
     baselines: BaselineSet = BaselineSet()
     reference_file: ImportedSpectrum | None = None
+    current_wavelengths: tuple[float, ...] = ()
 
     def set_reference_file(self, spectrum: ImportedSpectrum, wavelengths: Sequence[float]) -> None:
         if not _matches_reference_axis(wavelengths, spectrum):
@@ -41,9 +42,12 @@ class SpectrumService:
 
     def accept(self, frame: SpectrumFrame, wavelengths: Sequence[float] = ()) -> tuple[str, ...]:
         cleared: list[str] = []
+        axis = tuple(wavelengths)
         dark = self.baselines.dark
         reference = self.baselines.reference
-        if dark is not None and not dark.context.compatible_with(frame.context):
+        # Reconnecting can change the calibration grid even with identical endpoints.
+        grid_changed = self.current_wavelengths != axis
+        if dark is not None and (grid_changed or not dark.context.compatible_with(frame.context)):
             dark = None
             cleared.append("暗谱")
         if self.reference_file is not None and not _matches_reference_axis(wavelengths, self.reference_file):
@@ -57,11 +61,15 @@ class SpectrumService:
             except ValueError as exc:
                 self.reference_file = None
                 cleared.append(f"参考谱（{exc}）")
+        elif reference is not None and self.reference_file is None and grid_changed:
+            reference = None
+            cleared.append("参考谱（波长网格不一致）")
         elif reference is not None and not reference.context.compatible_with(frame.context):
             reference = None
             self.reference_file = None
             cleared.append("参考谱")
         self.current = frame
+        self.current_wavelengths = axis
         self.baselines = BaselineSet(dark, reference)
         return tuple(cleared)
 

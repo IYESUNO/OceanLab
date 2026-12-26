@@ -1,4 +1,4 @@
-OceanLab 2.2.1 Windows 7 x64 Legacy Edition
+OceanLab 2.2.2 Windows 7 x64 Legacy Edition
 ================================================
 
 Compatibility
@@ -13,6 +13,16 @@ untrusted networks.
 
 Unlike Python 3.8, this runtime does not require the Windows 7 KB2533623 update
 for its DLL loading behavior. Windows 7 Service Pack 1 is still recommended.
+
+Saving after a USB disconnect (2.2.2)
+-------------------------------------
+Save a completed spectrum as TXT or CSV before or after reconnecting.
+Each preset keeps its pending single scan, three most recent saved single
+scans and the last complete continuous frame from the interrupted session.
+If both types are available, use the button above the acquisition plot to
+switch between them. Files retain the original instrument, wavelength grid,
+capture time and settings. These spectra stay in memory only. Save them
+before taking another measurement, entering simulation mode or quitting.
 
 Plot navigation and processing BG (2.2.1)
 -----------------------------------------
@@ -90,8 +100,8 @@ Previous Tauc preferences retain the direct mode.
 Getting Started
 ---------------
 1. Fully extract the ZIP archive. Do not run it from an archive preview window.
-2. Keep OceanLab-2.2.1.exe and all adjacent files and directories together.
-3. Double-click OceanLab-2.2.1.exe.
+2. Keep OceanLab-2.2.2.exe and all adjacent files and directories together.
+3. Double-click OceanLab-2.2.2.exe.
 4. Simulation mode does not require OceanDirect.
 
 OceanLab automatically checks C:\OceanDirect and the common 64-bit
@@ -120,7 +130,7 @@ Runtime log:   %TEMP%\OceanLab\OceanLab.log
 
 Build Information
 -----------------
-Application: OceanLab 2.2.1
+Application: OceanLab 2.2.2
 Runtime:     CPython 3.7.9 x64
 Packager:    PyInstaller 5.13.2
 Target:      Windows 7 x64 Legacy

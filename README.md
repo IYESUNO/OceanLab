@@ -2,7 +2,7 @@
 
 OceanLab was developed end-to-end by successive GPT Sol coding agents, guided by the user's requirements and real-world validation. Their work covers the architecture, implementation, testing, documentation, and release process behind the project.
 
-The standard OceanLab `1.0.1` Windows 10/11 source remains on the `win64` branch. This `win7` branch contains the isolated OceanLab `2.0.0` Windows 7 x64 compatibility edition.
+The standard OceanLab Windows 10/11 source remains on the `win64` branch. This `win7` branch contains the isolated OceanLab `2.2.2` Windows 7 x64 compatibility edition.
 
 - User guide: [OceanLab/README.md](OceanLab/README.md)
 - Third-party and copyright notice: [OceanLab/NOTICE.md](OceanLab/NOTICE.md)

@@ -70,11 +70,15 @@ from ..domain.signal_offset import assess_signal
 
 
 @dataclass(frozen=True)
-class SingleCaptureSnapshot:
-    capture_id: int
+class CaptureSnapshot:
+    """A completed measurement, independent of the currently connected instrument."""
     frame: SpectrumFrame
     wavelengths: tuple[float, ...]
-    display_name: str
+    device: DeviceInfo
+    interval_ms: int
+    connection_id: int
+    capture_id: int | None = None
+    display_name: str = ""
 
 
 class OceanLabApp:
@@ -118,11 +122,11 @@ class OceanLabApp:
         self.auto_connect_attempted = False
         self.acquiring = False
         self.device_info: DeviceInfo | None = None
-        self.wavelengths: list[float] = []
+        self.wavelengths: tuple[float, ...] = ()
+        self._connection_id = 0
+        self.displayed_capture: CaptureSnapshot | None = None
         self.raw_spectrum: list[float] = []
-        self.frame_context: SpectrumContext | None = None
         self.spectrum_service = SpectrumService()
-        self.last_timestamp: float | None = None
         self.frame_times: list[float] = []
         self.closing = False
         self.simulation_after_id: str | None = None
@@ -156,12 +160,12 @@ class OceanLabApp:
         self.ab_group_widgets: dict[str, dict[str, Any]] = {}
         self.workspace_view_bounds: dict[str, tuple[float | None, float | None, float | None, float | None]] = {}
         self._active_workspace: str | None = None
-        self.single_capture_candidates: dict[int, SingleCaptureSnapshot] = {}
-        self.single_capture_history: dict[int, list[SingleCaptureSnapshot]] = {
+        self.single_capture_candidates: dict[int, CaptureSnapshot] = {}
+        self.single_capture_history: dict[int, list[CaptureSnapshot]] = {
             index: [] for index in range(len(INTEGRATION_PRESET_NAMES))
         }
+        self._retained_continuous: dict[int, CaptureSnapshot] = {}
         self._next_single_capture_id = 1
-        self._displayed_single_capture_id: int | None = None
         self._show_single_capture_history = False
 
         preferences = self.load_preferences()
@@ -1288,7 +1292,7 @@ class OceanLabApp:
                     pady=(0, 1),
                 )
             self.save_button.configure(
-                state="normal" if self.controls_enabled else "disabled",
+                state="normal" if self.displayed_capture is not None and not self.closing else "disabled",
                 style="Saved.TButton" if self.save_verified else "Primary.TButton",
             )
         else:
@@ -2530,7 +2534,7 @@ class OceanLabApp:
             self.apply_settings()
         else:
             self.status_var.set(f"已切换到{INTEGRATION_PRESET_NAMES[requested_index]}")
-        self.restore_active_preset_single_capture()
+        self.restore_active_preset_capture()
 
     def render_shared_variable_check(self) -> None:
         if not hasattr(self, "shared_variable_check"):
@@ -2555,7 +2559,30 @@ class OceanLabApp:
             self.status_var.set("已恢复各预设独立的变量名")
         self.save_preferences()
 
-    def clear_single_capture_history(self) -> None:
+    @property
+    def frame_context(self) -> SpectrumContext | None:
+        return self.displayed_capture.frame.context if self.displayed_capture else None
+
+    @property
+    def last_timestamp(self) -> float | None:
+        return self.displayed_capture.frame.timestamp if self.displayed_capture else None
+
+    @property
+    def display_wavelengths(self) -> tuple[float, ...]:
+        return self.displayed_capture.wavelengths if self.displayed_capture else self.wavelengths
+
+    @property
+    def display_device_info(self) -> DeviceInfo | None:
+        return self.displayed_capture.device if self.displayed_capture else self.device_info
+
+    @property
+    def displaying_previous_connection(self) -> bool:
+        return self.displayed_capture is not None and (
+            not self.connected or self.displayed_capture.connection_id != self._connection_id
+        )
+
+    def clear_capture_history(self) -> None:
+        self._retained_continuous.clear()
         self.single_capture_candidates.clear()
         self.single_capture_history = {
             index: [] for index in range(len(INTEGRATION_PRESET_NAMES))
@@ -2565,63 +2592,45 @@ class OceanLabApp:
         }
         self.refresh_save_verification_state()
         self._next_single_capture_id = 1
-        self._displayed_single_capture_id = None
         self._show_single_capture_history = False
-
-    def register_single_capture_candidate(self, frame: SpectrumFrame) -> None:
-        preset_index = self._active_integration_preset
-        snapshot = SingleCaptureSnapshot(
-            capture_id=self._next_single_capture_id,
-            frame=frame,
-            wavelengths=tuple(self.wavelengths),
-            display_name=self.compose_save_base_name(),
-        )
-        self._next_single_capture_id += 1
-        self.single_capture_candidates[preset_index] = snapshot
-        self._displayed_single_capture_id = snapshot.capture_id
-        self._show_single_capture_history = True
 
     def commit_saved_single_capture(self, display_name: str) -> bool:
         preset_index = self._active_integration_preset
         candidate = self.single_capture_candidates.get(preset_index)
-        if candidate is None or candidate.capture_id != self._displayed_single_capture_id:
+        if candidate is None or candidate is not self.displayed_capture:
             return False
         confirmed = replace(candidate, display_name=display_name)
         history = self.single_capture_history[preset_index]
         history.insert(0, confirmed)
         del history[3:]
         self.single_capture_candidates.pop(preset_index, None)
-        self._displayed_single_capture_id = confirmed.capture_id
+        self.displayed_capture = confirmed
         self._show_single_capture_history = True
         return True
 
-    def restore_active_preset_single_capture(self) -> None:
+    @property
+    def can_switch_retained_capture(self) -> bool:
+        index = self._active_integration_preset
+        return index in self._retained_continuous and (
+            index in self.single_capture_candidates or bool(self.single_capture_history[index])
+        )
+
+    def switch_retained_capture(self) -> None:
+        if self.can_switch_retained_capture:
+            self.restore_active_preset_capture(prefer_continuous=self._show_single_capture_history)
+
+    def restore_active_preset_capture(self, prefer_continuous: bool = False) -> None:
         preset_index = self._active_integration_preset
         snapshot = self.single_capture_candidates.get(preset_index)
         if snapshot is None:
             history = self.single_capture_history[preset_index]
             snapshot = history[0] if history else None
-        self._show_single_capture_history = True
-        if snapshot is None:
-            self.raw_spectrum = []
-            self.frame_context = None
-            self.spectrum_service.current = None
-            self.update_baseline_state()
-            self.last_timestamp = None
-            self._displayed_single_capture_id = None
-            self.refresh_save_verification_state()
-            self.refresh_plot()
-            return
-
-        self.accept_processing_frame(snapshot.frame)
-        self.raw_spectrum = list(snapshot.frame.values)
-        self.frame_context = snapshot.frame.context
-        self.last_timestamp = snapshot.frame.timestamp
-        self._displayed_single_capture_id = snapshot.capture_id
-        if preset_index in self.single_capture_candidates:
-            self.mark_save_pending()
-        else:
-            self.refresh_save_verification_state()
+        if prefer_continuous or snapshot is None:
+            snapshot = self._retained_continuous.get(preset_index, snapshot)
+        self._show_single_capture_history = snapshot is None or snapshot.capture_id is not None
+        self.frame_times.clear()
+        self.display_capture(snapshot)
+        self.refresh_save_verification_state()
         self.refresh_plot()
 
     def active_preset_single_capture_series(self) -> list[PlotSeries]:
@@ -2653,7 +2662,7 @@ class OceanLabApp:
             )
         return result
 
-    def active_preset_single_capture_snapshots(self) -> list[SingleCaptureSnapshot]:
+    def active_preset_single_capture_snapshots(self) -> list[CaptureSnapshot]:
         preset_index = self._active_integration_preset
         candidate = self.single_capture_candidates.get(preset_index)
         history = self.single_capture_history[preset_index]
@@ -2870,10 +2879,10 @@ class OceanLabApp:
             "interval_ms": interval_ms,
         }
 
-    def plot_x_values(self) -> tuple[list[float], str, str]:
+    def plot_x_values(self) -> tuple[tuple[float, ...], str, str]:
         if self.current_workspace() in ("采集", "处理") and self.x_axis_var.get() == "像素索引":
-            return [float(index) for index in range(len(self.wavelengths))], "像素索引", "pixel"
-        return self.wavelengths, "波长 (nm)", "nm"
+            return tuple(float(index) for index in range(len(self.display_wavelengths))), "像素索引", "pixel"
+        return self.display_wavelengths, "波长 (nm)", "nm"
 
     def reset_plot_view(self) -> None:
         self.plot.set_interaction_mode("normal")
@@ -2881,16 +2890,17 @@ class OceanLabApp:
         if self.plot.cursor_index is None:
             self.cursor_position_var.set("")
             self.cursor_var.set("光标: —")
-        if not self.device_info or self.current_workspace() not in ("采集", "处理"):
+        info = self.display_device_info
+        if not info or self.current_workspace() not in ("采集", "处理"):
             return
         if self.x_axis_var.get() == "像素索引":
             self.xmin_var.set("0")
-            self.xmax_var.set(str(max(0, self.device_info.pixels - 1)))
+            self.xmax_var.set(str(max(0, info.pixels - 1)))
             self.range_name_var.set("像素范围")
             self.range_unit_var.set("pixel")
         else:
-            self.xmin_var.set(f"{self.device_info.wavelength_min:.0f}")
-            self.xmax_var.set(f"{self.device_info.wavelength_max:.0f}")
+            self.xmin_var.set(f"{info.wavelength_min:.0f}")
+            self.xmax_var.set(f"{info.wavelength_max:.0f}")
             self.range_name_var.set("波段")
             self.range_unit_var.set("nm")
 
@@ -3071,18 +3081,17 @@ class OceanLabApp:
     def enter_simulation_mode(self) -> None:
         if self.connected or self.connection_pending:
             return
-        self.clear_single_capture_history()
+        self.clear_capture_history()
         simulated = self.simulation_spectrometer.connect()
         info = simulated.info
         self.simulation_mode = True
         self.connected = True
         self.device_info = info
-        self.wavelengths = list(simulated.wavelengths)
+        self.wavelengths = simulated.wavelengths
+        self.displayed_capture = None
         self.raw_spectrum = []
-        self.frame_context = None
         self.spectrum_service = SpectrumService()
         self.mode_var.set("原始强度")
-        self.last_timestamp = None
         self.frame_times.clear()
         self.simulation_frame_index = 0
         try:
@@ -3112,17 +3121,16 @@ class OceanLabApp:
             self.cancel_single_acquisition()
         self.simulation_mode = False
         self.simulation_spectrometer.disconnect()
-        self.clear_single_capture_history()
+        self.clear_capture_history()
         self.simulation_active_context = None
         self.connected = False
         self.acquiring = False
         self.device_info = None
-        self.wavelengths = []
+        self.wavelengths = ()
+        self.displayed_capture = None
         self.raw_spectrum = []
-        self.frame_context = None
         self.spectrum_service = SpectrumService()
         self.mode_var.set("原始强度")
-        self.last_timestamp = None
         self.frame_times.clear()
         self.device_var.set("")
         self.device_status_label.configure(text="未连接", style="DeviceOff.TLabel")
@@ -3338,7 +3346,9 @@ class OceanLabApp:
         if self.cancel_requested:
             logger.info("Discarding spectrum after cancellation: request=%s", request_id)
             return
-        if not self.simulation_mode and request_id != self.active_acquisition_request_id:
+        if not self.connected or self.device_info is None:
+            return
+        if not self.simulation_mode and (request_id is None or request_id != self.active_acquisition_request_id):
             logger.info("Discarding stale spectrum: request=%s active=%s", request_id, self.active_acquisition_request_id)
             return
         if len(spectrum) != len(self.wavelengths):
@@ -3354,17 +3364,20 @@ class OceanLabApp:
 
         completes_single = self.single_in_progress
         frame = SpectrumFrame(tuple(spectrum), timestamp, context)
-        cleared = self.accept_processing_frame(frame)
-        self.raw_spectrum = list(spectrum)
-        self.frame_context = context
+        snapshot = CaptureSnapshot(
+            frame, self.wavelengths, self.device_info, self.applied_settings["interval_ms"], self._connection_id
+        )
+        cleared = self.display_capture(snapshot)
+        self._retained_continuous.pop(self._active_integration_preset, None)
+        self._show_single_capture_history = completes_single
         if completes_single:
-            self.register_single_capture_candidate(frame)
-        else:
-            self._displayed_single_capture_id = None
-            self._show_single_capture_history = False
+            self.displayed_capture = replace(
+                snapshot, capture_id=self._next_single_capture_id, display_name=self.compose_save_base_name()
+            )
+            self._next_single_capture_id += 1
+            self.single_capture_candidates[self._active_integration_preset] = self.displayed_capture
         if self.save_verified:
             self.mark_save_pending()
-        self.last_timestamp = timestamp
         self.frame_times.append(time.monotonic())
         self.frame_times = self.frame_times[-20:]
         # Independent live state continues advancing behind the history workspaces.
@@ -3380,9 +3393,6 @@ class OceanLabApp:
             settings = self.prepare_settings_for_acquisition()
             if settings is None:
                 return
-            self._show_single_capture_history = False
-            self._displayed_single_capture_id = None
-            self.refresh_plot()
             if self.simulation_mode:
                 self.set_acquisition_state(True)
                 self.simulation_tick()
@@ -3526,10 +3536,25 @@ class OceanLabApp:
         reference = self.spectrum_service.baselines.reference
         return reference.timestamp if reference and self.spectrum_service.reference_file is None else None
 
-    def accept_processing_frame(self, frame: SpectrumFrame) -> tuple[str, ...]:
-        first_frame = self.spectrum_service.current is None
+    def display_capture(self, snapshot: CaptureSnapshot | None) -> tuple[str, ...]:
+        """Use the same frame and axis for the plot, processing and raw export."""
+        previous_axis = self.display_wavelengths
+        first_frame = self.displayed_capture is None
+        self.displayed_capture = snapshot
+        self.raw_spectrum = list(snapshot.frame.values) if snapshot else []
+        if previous_axis != self.display_wavelengths:
+            for workspace in ("采集", "处理"):
+                self.workspace_view_bounds.pop(workspace, None)
+            if self.current_workspace() in ("采集", "处理"):
+                self.reset_plot_view()
+        if first_frame or snapshot is None:
+            self.update_save_availability()
+        if snapshot is None:
+            self.spectrum_service.current = None
+            self.update_baseline_state()
+            return ()
         previous = self.spectrum_service.baselines.reference
-        cleared = self.spectrum_service.accept(frame, self.wavelengths)
+        cleared = self.spectrum_service.accept(snapshot.frame, snapshot.wavelengths)
         if first_frame or cleared or previous is not self.spectrum_service.baselines.reference:
             self.update_baseline_state()
         return cleared
@@ -3545,7 +3570,7 @@ class OceanLabApp:
             return
         try:
             spectrum = self.spectrum_importer.load(Path(selected))
-            self.spectrum_service.set_reference_file(spectrum, self.wavelengths)
+            self.spectrum_service.set_reference_file(spectrum, self.display_wavelengths)
         except (OSError, ValueError) as exc:
             messagebox.showerror("无法使用 BG 参考文件", str(exc), parent=self.root)
             return
@@ -3617,7 +3642,7 @@ class OceanLabApp:
                 absorbance, label = self.spectrum_service.processed(ProcessingMode.ABSORBANCE)
                 if not absorbance:
                     return [], label
-                values, _invalid = calculate_tauc_values(self.wavelengths, absorbance, exponent)
+                values, _invalid = calculate_tauc_values(self.display_wavelengths, absorbance, exponent)
                 return list(values), tauc_label(exponent)
             return self.spectrum_service.processed(ProcessingMode(mode))
         return [], "强度 (counts)"
@@ -3636,13 +3661,14 @@ class OceanLabApp:
 
     def saturation_limit(self) -> float:
         """Return the detector's usable saturation reference in counts."""
-        if self.device_info is None:
+        info = self.display_device_info
+        if info is None:
             return 65_535.0
-        candidate = self.device_info.saturation_intensity
+        candidate = info.saturation_intensity
         if candidate is not None and math.isfinite(candidate) and candidate > 0:
             return float(candidate)
-        if self.device_info.max_intensity > 0 and math.isfinite(self.device_info.max_intensity):
-            return float(self.device_info.max_intensity)
+        if info.max_intensity > 0 and math.isfinite(info.max_intensity):
+            return float(info.max_intensity)
         return 65_535.0
 
     def refresh_plot(self) -> None:
@@ -3854,10 +3880,10 @@ class OceanLabApp:
 
     def save_instrument_token(self) -> str:
         serial = ""
-        if self.device_info is not None:
-            serial = self.device_info.serial.strip()
-        elif self.frame_context is not None:
+        if self.frame_context is not None:
             serial = self.frame_context.serial.strip()
+        elif self.device_info is not None:
+            serial = self.device_info.serial.strip()
         serial = serial or "INSTRUMENT"
         return f"{serial}1"
 
@@ -4373,20 +4399,21 @@ class OceanLabApp:
             self.status_var.set(f"曲线保存失败；已完成 {len(saved)}/{len(curves)} 个文件")
             messagebox.showerror("保存失败", f"{exc}\n\n已完成 {len(saved)}/{len(curves)} 个文件。", parent=self.root)
 
-    def acquisition_export_request(self, frame: SpectrumFrame, base_name: str, filename: str) -> ExportRequest:
+    def acquisition_export_request(self, capture: CaptureSnapshot, base_name: str, filename: str) -> ExportRequest:
         """Snapshot every column and header before a native dialog can dispatch Tk events."""
+        frame = capture.frame
         context = frame.context
         reference_frame = self.spectrum_service.baselines.reference
         reference_file = self.spectrum_service.reference_file
         metadata = {
             "base_name": base_name,
-            "model": self.device_info.model if self.device_info else "",
+            "model": capture.device.model,
             "serial": context.serial,
             "source": context.source,
             "integration_ms": self.decimal_text(Decimal(context.integration_us) / 1000),
             "integration_display_unit": self.integration_unit_var.get(),
             "averages": str(context.averages),
-            "refresh_interval_ms": str(self.applied_settings["interval_ms"]),
+            "refresh_interval_ms": str(capture.interval_ms),
             "boxcar_half_width": str(context.boxcar),
             "trigger_mode": str(TRIGGER_VALUE_TO_LABEL.get(context.trigger_mode, context.trigger_mode)),
             "electric_dark_correction": str(context.electric_dark),
@@ -4405,7 +4432,7 @@ class OceanLabApp:
         return ExportRequest(
             path=Path(filename),
             frame=frame,
-            wavelengths=tuple(self.wavelengths),
+            wavelengths=capture.wavelengths,
             processed=frame.values,
             processed_label="强度 (counts)",
             baselines=BaselineSet(None, reference_frame),
@@ -4418,16 +4445,15 @@ class OceanLabApp:
         if self.current_workspace() != "采集":
             messagebox.showinfo("仅采集页保存", "保存设置与文件保存只在采集页提供。")
             return
-        frame = self.spectrum_service.current
-        if frame is None or not frame.values:
+        capture = self.displayed_capture
+        if capture is None or not capture.frame.values:
             messagebox.showwarning("没有数据", "当前没有可保存的光谱。")
             return
 
         preset_index = self._active_integration_preset
-        capture_id = self._displayed_single_capture_id
         base_name = self.compose_save_base_name()
         filename = self.build_save_filename(base_name=base_name)
-        request = self.acquisition_export_request(frame, base_name, filename)
+        request = self.acquisition_export_request(capture, base_name, filename)
         sequential = self.save_suffix_var.get() == SAVE_SUFFIX_SEQUENCE
         directory = self.save_directory_var.get().strip()
         path: Path | None = None
@@ -4466,14 +4492,13 @@ class OceanLabApp:
 
         path = path.resolve()
         same_frame = (
-            self.spectrum_service.current is frame
+            self.displayed_capture is capture
             and self._active_integration_preset == preset_index
-            and self._displayed_single_capture_id == capture_id
             and self.spectrum_service.baselines.reference is request.baselines.reference
         )
         try:
             result = self.spectrum_exporter.export(replace(request, path=path))
-            self.live_info.record_save(preset_index, frame, path)
+            self.live_info.record_save(preset_index, capture.frame, path)
             if sequential:
                 self.save_sequence += 1
             self.save_preferences()
@@ -4517,11 +4542,11 @@ class OceanLabApp:
                 elif event == "connected":
                     if self.simulation_mode:
                         self.exit_simulation_mode(switching_to_device=True)
-                    self.clear_single_capture_history()
+                    self._connection_id += 1
                     self.connection_pending = False
                     self.connected = True
                     self.device_info = payload["info"]
-                    self.wavelengths = payload["wavelengths"]
+                    self.wavelengths = tuple(payload["wavelengths"])
                     settings = payload["settings"]
                     self.applied_settings = {
                         "integration_us": int(settings["integration_us"]),
@@ -4537,8 +4562,9 @@ class OceanLabApp:
                     self.update_connection_buttons()
                     self.reset_acquisition_indicator()
                     self.status_var.set(f"已连接 {info.model}，正在应用当前预设")
-                    self.reset_plot_view()
-                    self.apply_range()
+                    if self.displayed_capture is None and self.current_workspace() in ("采集", "处理"):
+                        self.reset_plot_view()
+                        self.apply_range()
                     requested = self.prepare_settings_for_acquisition()
                     if requested is not None:
                         self.send_configuration("configure", requested)
@@ -4547,15 +4573,18 @@ class OceanLabApp:
                         self.cancel_single_acquisition()
                     self.connected = False
                     self.acquisition_pending = False
+                    self.cancel_requested = False
                     self.active_acquisition_request_id = None
                     self.connection_pending = False
                     self.acquiring = False
                     self.device_info = None
-                    self.wavelengths = []
-                    self.raw_spectrum = []
-                    self.frame_context = None
-                    self.spectrum_service = SpectrumService()
-                    self.clear_single_capture_history()
+                    self.wavelengths = ()
+                    self.frame_times.clear()
+                    # Keep completed measurements and their matching BG available for offline export.
+                    if self.displayed_capture is None:
+                        self.spectrum_service.clear_baselines()
+                    elif self.displayed_capture.capture_id is None:
+                        self._retained_continuous[self._active_integration_preset] = self.displayed_capture
                     self.device_var.set("")
                     self.device_status_label.configure(text="未连接", style="DeviceOff.TLabel")
                     self.set_controls(False)
@@ -4563,9 +4592,14 @@ class OceanLabApp:
                     self.update_connection_buttons()
                     self.reset_acquisition_indicator()
                     self.settings_state_var.set("连接仪器或进入模拟模式后可应用参数")
-                    self.update_baseline_state()
-                    self.refresh_plot()
-                    self.status_var.set("正在安全关闭 OceanDirect…" if self.closing else "仪器已断开")
+                    if self.current_workspace() in ("采集", "处理"):
+                        self.refresh_plot()
+                    if self.closing:
+                        self.status_var.set("正在安全关闭 OceanDirect…")
+                    elif self.displayed_capture:
+                        self.status_var.set("仪器已断开，仍可在采集页保存断开前的光谱")
+                    else:
+                        self.status_var.set("仪器已断开")
                 elif event == "acquisition_state":
                     if payload.get("request_id") != self.active_acquisition_request_id:
                         continue

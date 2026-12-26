@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 from bisect import bisect_left, bisect_right
 from tkinter import font as tkfont
+from typing import Sequence
 
 from ..domain.results import PlotSeries
 
@@ -176,7 +177,7 @@ class SpectrumPlot:
 
     def set_data(
         self,
-        wavelengths: list[float],
+        wavelengths: Sequence[float],
         values: list[float],
         y_label: str,
         x_label: str = "波长 (nm)",

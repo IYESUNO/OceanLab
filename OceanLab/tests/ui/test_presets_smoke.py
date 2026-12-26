@@ -946,6 +946,235 @@ class IntegrationPresetSmokeTest(unittest.TestCase):
         self.app.worker.send = mock.Mock()
         return self.app.simulation_context()
 
+    def device_event(self, kind, **payload):
+        self.app.events.put((kind, payload))
+        with mock.patch("tkinter.messagebox.showerror") as error:
+            self.app.poll_events()
+            error.assert_not_called()
+        self.root.update_idletasks()
+
+    def connect_test_device(self, serial="A", axis=(400., 410., 420.), limit=1000.):
+        app = self.app
+        app.events = CoalescingEventQueue()
+        app.worker.send = mock.Mock()
+        info = replace(SimulatedSpectrometer().connect().info, serial=serial, model="Model-" + serial,
+                       pixels=len(axis), wavelength_min=axis[0], wavelength_max=axis[-1],
+                       saturation_intensity=limit)
+        self.device_event("connected", info=info, wavelengths=list(axis), settings=app.applied_settings)
+        self.assertEqual(app.worker.send.call_args[0], ("configure",))
+        context = replace(app.simulation_context(), source="test-device", serial=serial,
+                          pixel_count=len(axis), wavelength_min=axis[0], wavelength_max=axis[-1])
+        self.confirm_test_settings(context)
+        return context
+
+    def confirm_test_settings(self, context):
+        self.device_event("configuration_applied", action="configure", context=context,
+                          settings=self.app.worker.send.call_args[1],
+                          request_id=self.app.active_acquisition_request_id)
+
+    def test_disconnect_preserves_all_three_presets_and_allows_offline_save(self):
+        app = self.app
+        context = self.connect_test_device()
+        for index in range(3):
+            if index:
+                self.switch_to(f"预设{index + 1}")
+                self.confirm_test_settings(context)
+            app.save_directory_var.set(self.temp_dir.name)
+            app.base_name_var.set(f"sample{index}")
+            for scan in range(4):
+                app.single_acquisition()
+                app.accept_spectrum([10. * index + scan] * 3, time.time(), context, app.active_acquisition_request_id)
+                if scan < 3:
+                    app.save_button.invoke()
+            self.assertEqual(len(app.single_capture_history[index]), 3)
+        histories = {key: list(items) for key, items in app.single_capture_history.items()}
+        pending = app.single_capture_candidates.copy()
+        self.device_event("disconnected")
+        self.assertFalse(app.connected)
+        self.assertTrue(app.single_button.instate(["disabled"]))
+        self.assertTrue(app.start_button.instate(["disabled"]))
+        self.assertIn("已断开", app.live_info.frame.get())
+        self.assertEqual(app.single_capture_history, histories)
+        for index in (2, 0, 1):
+            self.switch_to(f"预设{index + 1}")
+            self.assertIs(app.spectrum_service.current, pending[index].frame)
+            self.assertEqual([s.values[0] for s in app.plot.series], [10. * index + n for n in (3, 2, 1)])
+            self.assertTrue(app.save_button.instate(["!disabled"]))
+        app.save_button.invoke()
+        path = app.live_info.saved_paths[1]
+        self.assertEqual(DelimitedSpectrumImporter().load(path).raw, (13.,) * 3)
+        self.assertTrue(app.save_verified)
+        self.assertNotIn(1, app.single_capture_candidates)
+        app.save_button.invoke()
+        self.assertEqual([s.frame.values[0] for s in app.single_capture_history[1]], [13., 12., 11.])
+        self.connect_test_device()
+        self.assertTrue(app.save_verified)
+        self.assertIn("上次连接", app.live_info.frame.get())
+        for index in (0, 2):
+            self.switch_to(f"预设{index + 1}")
+            self.confirm_test_settings(context)
+            self.assertIs(app.spectrum_service.current, pending[index].frame)
+            self.assertEqual(app.single_capture_history[index], histories[index])
+            self.assertFalse(app.save_verified)
+            app.save_button.invoke()
+            self.assertTrue(app.save_verified)
+            self.assertIs(app.single_capture_history[index][0].frame, pending[index].frame)
+
+    def test_reconnect_other_device_preserves_last_continuous_frame_and_original_metadata(self):
+        from oceanlab.config import SAVE_FORMAT_CSV
+        app = self.app
+        app.interval_var.set("173")
+        context = self.connect_test_device()
+        app.single_acquisition()
+        app.accept_spectrum([200.] * 3, 1234., context, app.active_acquisition_request_id)
+        app.capture_reference()
+        candidate = app.single_capture_candidates[0]
+        app.start_acquisition()
+        stream_id = app.active_acquisition_request_id
+        self.device_event("acquisition_state", running=True, request_id=stream_id)
+        app.accept_spectrum([11., 12., 13.], 1235., context, stream_id)
+        app.accept_spectrum([30., 50., 100.], 1236., context, stream_id)
+        self.device_event("disconnected")
+        self.assertFalse(app.acquiring)
+        self.assertEqual(app.current_fps(), 0.)
+        self.assertEqual(app.plot.values, [30., 50., 100.])
+        switch = app.live_info.switch_capture
+        self.assertTrue(switch.winfo_ismapped())
+        self.assertEqual(switch.cget("text"), "查看单次记录")
+        self.switch_to("预设2")
+        self.switch_to("预设1")
+        self.root.update_idletasks()
+        self.assertIs(app.spectrum_service.current, candidate.frame)
+        self.assertEqual(switch.cget("text"), "查看断开前连续帧")
+        switch.invoke()
+        self.assertEqual(app.plot.values, [30., 50., 100.])
+        app.integration_var.set("500")
+        app.interval_var.set("999")
+        new_axis = (700., 710., 720., 730.)
+        other = self.connect_test_device("B", new_axis, limit=2000.)
+        self.assertEqual(app.plot.wavelengths, [400., 410., 420.])
+        self.assertEqual(app.saturation_var.get(), "饱和度: 10.0%")
+        self.assertIn("上次连接", app.live_info.frame.get())
+        self.select_workspace("处理")
+        self.assertEqual(app.plot.wavelengths, [400., 410., 420.])
+        self.select_workspace("采集")
+        app.save_directory_var.set(self.temp_dir.name)
+        app.save_suffix_var.set(SAVE_SUFFIX_TIME)
+        app.save_button.invoke()
+        txt = app.live_info.saved_paths[0]
+        self.assertIn("_A1_", txt.name)
+        self.assertIn("100ms-1times", txt.name)
+        text, rows = self.read_curve_txt(txt)
+        self.assertIn("Spectrometer: A", text)
+        self.assertIn(datetime.fromtimestamp(1236.).strftime("%H:%M:%S"), text)
+        self.assertEqual(rows, [(400., 30.), (410., 50.), (420., 100.)])
+        app.save_format_var.set(SAVE_FORMAT_CSV)
+        app.save_button.invoke()
+        csv_data = DelimitedSpectrumImporter().load(app.live_info.saved_paths[0])
+        self.assertEqual(csv_data.wavelengths, (400., 410., 420.))
+        self.assertEqual(csv_data.raw, (30., 50., 100.))
+        self.assertEqual(csv_data.reference, (200.,) * 3)
+        metadata = csv_data.metadata_dict()
+        self.assertEqual(metadata["model"], "Model-A")
+        self.assertEqual(metadata["serial"], "A")
+        self.assertEqual(metadata["refresh_interval_ms"], "173")
+        self.assertEqual(metadata["timestamp"], datetime.fromtimestamp(1236.).isoformat(timespec="milliseconds"))
+        self.assertEqual(app.single_capture_history[0], [])
+        self.assertIs(app.single_capture_candidates[0], candidate)
+        switch.invoke()
+        self.assertFalse(app.save_verified)
+        self.assertEqual(app.plot.values, [200.] * 3)
+        switch.invoke()
+        self.assertTrue(app.save_verified)
+        app.single_acquisition()
+        app.accept_spectrum([300.] * 4, 1237., other, app.active_acquisition_request_id)
+        self.root.update_idletasks()
+        self.assertEqual(app.plot.wavelengths, list(new_axis))
+        self.assertEqual(app.plot.values, [300.] * 4)
+        self.assertEqual(app.saturation_var.get(), "饱和度: 15.0%")
+        self.assertIsNone(app.reference_spectrum)
+        self.assertFalse(switch.winfo_ismapped())
+        self.assertNotIn("上次连接", app.live_info.frame.get())
+        self.assertFalse(app.save_verified)
+
+    def test_retained_stream_without_singles_survives_preset_change_and_offline_csv_save(self):
+        from oceanlab.config import SAVE_FORMAT_CSV
+        app = self.app
+        context = self.connect_test_device()
+        app.start_acquisition()
+        app.accept_spectrum([10., 20., 30.], 1234., context, app.active_acquisition_request_id)
+        self.device_event("disconnected")
+        self.switch_to("预设3")
+        self.assertTrue(app.save_button.instate(["disabled"]))
+        self.switch_to("预设1")
+        self.root.update_idletasks()
+        self.assertFalse(app.live_info.switch_capture.winfo_ismapped())
+        self.assertTrue(app.save_button.instate(["!disabled"]))
+        self.assertEqual(app.plot.values, [10., 20., 30.])
+        app.save_directory_var.set(self.temp_dir.name)
+        app.save_format_var.set(SAVE_FORMAT_CSV)
+        app.save_button.invoke()
+        saved = DelimitedSpectrumImporter().load(app.live_info.saved_paths[0])
+        self.assertEqual(saved.raw, (10., 20., 30.))
+        self.assertEqual(saved.metadata_dict()["model"], "Model-A")
+        self.assertEqual(app.single_capture_history[0], [])
+        self.assertNotIn(0, app.single_capture_candidates)
+
+    def test_disconnect_during_save_dialog_and_reconnect_keep_verified_single(self):
+        app = self.app
+        context = self.connect_test_device()
+        app.single_acquisition()
+        app.accept_spectrum([1., 2., 3.], 1234., context, app.active_acquisition_request_id)
+        path = Path(self.temp_dir.name) / "during-disconnect.txt"
+
+        def disconnect(**_kwargs):
+            self.device_event("disconnected")
+            return str(path)
+
+        with mock.patch("tkinter.filedialog.asksaveasfilename", side_effect=disconnect):
+            app.save_button.invoke()
+        self.assertTrue(app.save_verified)
+        self.assertEqual(DelimitedSpectrumImporter().load(path).raw, (1., 2., 3.))
+        self.assertEqual(len(app.single_capture_history[0]), 1)
+        other = self.connect_test_device("B", (400., 415., 420.))
+        app.single_acquisition()
+        app.accept_spectrum([4., 5., 6.], 1235., other, app.active_acquisition_request_id)
+        self.assertEqual([s.wavelengths for s in app.plot.series], [(400., 415., 420.), (400., 410., 420.)])
+        self.assertIn("仪器", app.single_history_warning_var.get())
+        self.assertIn("波长网格", app.single_history_warning_var.get())
+        self.assertFalse(app.save_verified)
+
+    def test_drop_during_start_or_single_keeps_previous_candidate_and_rejects_late_frames(self):
+        app = self.app
+        context = self.connect_test_device()
+        self.device_event("disconnected")
+        self.assertTrue(app.save_button.instate(["disabled"]))
+        self.connect_test_device()
+        app.single_acquisition()
+        app.accept_spectrum([14.] * 3, 1234., context, app.active_acquisition_request_id)
+        candidate = app.single_capture_candidates[0]
+        for start in (app.start_acquisition, app.single_acquisition):
+            start()
+            interrupted_id = app.active_acquisition_request_id
+            self.device_event("disconnected")
+            self.assertFalse(app.single_in_progress)
+            self.assertFalse(app.acquisition_pending)
+            self.assertIsNone(app.active_acquisition_request_id)
+            self.assertIs(app.displayed_capture, candidate)
+            self.assertTrue(app.plot.series[0].name.startswith("待保存"))
+            self.switch_to("预设2")
+            self.assertTrue(app.save_button.instate(["disabled"]))
+            self.switch_to("预设1")
+            self.assertTrue(app.save_button.instate(["!disabled"]))
+            self.connect_test_device()
+            for stale_id in (interrupted_id, None):
+                app.accept_spectrum([999.] * 3, 1235., context, stale_id)
+            self.assertEqual(app.plot.values, [14.] * 3)
+            self.assertIs(app.single_capture_candidates[0], candidate)
+        app.save_directory_var.set(self.temp_dir.name)
+        app.save_button.invoke()
+        self.assertIs(app.single_capture_history[0][0].frame, candidate.frame)
+
     def test_connect_configures_without_untracked_preview_and_blocks_early_click(self):
         from dataclasses import asdict
 

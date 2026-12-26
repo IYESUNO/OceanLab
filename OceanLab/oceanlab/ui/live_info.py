@@ -1,4 +1,4 @@
-"""Read-only feedback for the displayed frame, acquisition presets and save target."""
+"""Displayed frame, acquisition presets and save target."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -22,12 +22,15 @@ class LiveInfo:
 
     def build_frame_bar(self, parent):
         self.bar = ttk.Frame(parent, style="Card.TFrame")
-        self.bar.columnconfigure((0, 1), weight=1, uniform="frame")
-        current = EllipsisLabel(self.bar, textvariable=self.frame, style="RunPending.TLabel")
-        current.grid(row=0, column=0, sticky="ew")
+        self.bar.columnconfigure((0, 1), weight=2, uniform="frame")
+        self.current_label = EllipsisLabel(self.bar, textvariable=self.frame, style="RunPending.TLabel")
+        self.current_label.grid(row=0, column=0, sticky="ew")
         self.next_label = EllipsisLabel(self.bar, textvariable=self.next_capture, style="Hint.TLabel")
         self.next_label.grid(row=0, column=1, sticky="ew")
-        self.app.attach_tooltip(current, self.frame.get)
+        self.switch_capture = ttk.Button(
+            self.bar, style="History.TButton", command=self.app.switch_retained_capture,
+        )
+        self.app.attach_tooltip(self.current_label, self.frame.get)
         self.app.attach_tooltip(self.next_label, lambda: self.next_capture.get() + "\n" + self.app.settings_state_var.get())
 
     def build_filename(self, parent):
@@ -80,7 +83,7 @@ class LiveInfo:
     def frame_changed(self):
         app = self.app
         # Avoid font measurement and filename work for every frame of a burst.
-        stamp = (app.connected, app.frame_context, int(app.last_timestamp or 0))
+        stamp = (app.connected, app.displaying_previous_connection, app.frame_context, int(app.last_timestamp or 0))
         if stamp != self._last_frame:
             self._last_frame = stamp
             self.schedule()
@@ -92,11 +95,25 @@ class LiveInfo:
         if ctx:
             exposure = app.decimal_text(Decimal(ctx.integration_us) / 1000)
             clock = datetime.fromtimestamp(app.last_timestamp).strftime("%H:%M:%S") if app.last_timestamp else ""
-            current = f"当前帧  {exposure} ms × {ctx.averages} 次    {clock}"
+            label = "当前帧"
+            if app.displaying_previous_connection:
+                state = "上次连接" if app.connected else "已断开"
+                kind = "单次" if app.displayed_capture.capture_id is not None else "连续末帧"
+                label = f"{state} · {kind}  {ctx.serial}"
+            current = f"{label}  {exposure} ms × {ctx.averages} 次    {clock}"
         else:
             current = "当前帧  等待采集" if app.connected else "当前帧  未连接"
         if current != self.frame.get():
+            style = "NextChanged.TLabel" if app.displaying_previous_connection else "RunPending.TLabel"
+            self.bar.columnconfigure(0, weight=3 if app.displaying_previous_connection else 2)
+            self.current_label.configure(style=style)
             self.frame.set(current)
+        if app.can_switch_retained_capture and app.current_workspace() == "采集":
+            text = "查看断开前连续帧" if app.displayed_capture.capture_id is not None else "查看单次记录"
+            self.switch_capture.configure(text=text)
+            self.switch_capture.grid(row=0, column=2, padx=(4, 0))
+        else:
+            self.switch_capture.grid_remove()
         try:
             settings = app.acquisition_payload(app.parse_setting_values())
             keys = ["integration_us", "averages", "boxcar"]

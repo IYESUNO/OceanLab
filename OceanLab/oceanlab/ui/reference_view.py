@@ -53,7 +53,7 @@ def live_bg(app):
     if service.reference_file:
         return RawSignal.from_file(service.reference_file)
     if service.baselines.reference:
-        return RawSignal.from_frame(service.baselines.reference, app.wavelengths)
+        return RawSignal.from_frame(service.baselines.reference, service.current_wavelengths)
     return None
 
 
@@ -77,7 +77,7 @@ def describe_bg(app):
 
 
 def processing_feedback(app, values):
-    if not app.connected:
+    if not app.connected and not app.raw_spectrum:
         title, hint = "未连接仪器", "请连接仪器或进入模拟模式"
     elif not app.raw_spectrum:
         title, hint = "等待样品光谱", "请在采集页执行单次或连续采集"
@@ -104,7 +104,7 @@ def show_reference(app):
     if workspace == "处理":
         bg = live_bg(app)
         if app.spectrum_service.current:
-            samples.append(RawSignal.from_frame(app.spectrum_service.current, app.wavelengths))
+            samples.append(RawSignal.from_frame(app.spectrum_service.current, app.display_wavelengths))
     else:
         if workspace == "AB吸收":
             service = app.historical_absorbance_service

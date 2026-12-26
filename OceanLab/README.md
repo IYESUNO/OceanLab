@@ -1,6 +1,6 @@
 # OceanLab Spectroscopy Software — Windows 7 Branch
 
-OceanLab `2.2.1` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
+OceanLab `2.2.2` on this branch is the dedicated 64-bit Windows 7 compatibility edition. It preserves the complete acquisition, processing, PL fluorescence, and AB absorption feature set while using an isolated legacy Python toolchain. The standard Windows 10/11 source and release remain on the `win64` branch.
 
 ## Quick Start
 
@@ -18,13 +18,13 @@ python launcher.py --version
 python launcher.py --probe --sdk-home C:\OceanDirect
 ```
 
-For the portable edition, extract the complete ZIP archive and run `OceanLab-2.2.1.exe`. Python is bundled, while OceanDirect is not.
+For the portable edition, extract the complete ZIP archive and run `OceanLab-2.2.2.exe`. Python is bundled, while OceanDirect is not.
 
-## Win7 安装版构建（2.2.1）
+## Win7 安装版构建（2.2.2）
 
-当前 2.2.1 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
+当前 2.2.2 提供绿色 ZIP 和对应安装 EXE，各附同名 SHA256 校验文件；两者使用相同程序载荷。
 
-双击 `OceanLab-2.2.1-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
+双击 `OceanLab-2.2.2-win7-x64-setup.exe` 即可安装，默认位置为当前用户的 `%LOCALAPPDATA%\Programs\OceanLab-Win7`，无需管理员权限。桌面和开始菜单会创建 `OceanLab (Win7)` 快捷方式。
 
 以后升级时先退出 OceanLab，再双击新版安装包。安装包沿用上次位置，更新快捷方式并清理旧版程序文件；同版本可重新安装修复，不允许覆盖安装更旧版本。设置 `%LOCALAPPDATA%\OceanLab\settings.json` 和光谱数据在升级、卸载时保留。从绿色版迁移也会沿用同一用户的设置，原绿色版目录不会删除。
 
@@ -34,7 +34,7 @@ For the portable edition, extract the complete ZIP archive and run `OceanLab-2.2
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup_win7_installer_toolchain.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.2.1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.ps1 -Version "2.2.2"
 ```
 
 编译工具固定为 Inno Setup 6.2.2，下载校验 SHA256 和 Authenticode 签名后提取到忽略的 `.build-win7` 目录；不增加应用运行依赖。若当前绿色包已完成验证，可追加 `-SkipPortableBuild`。输出 EXE 和对应 SHA256 文件位于 `release`。
@@ -46,6 +46,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_installer.p
 For physical instruments, obtain and install the official 64-bit OceanDirect SDK and USB driver from Ocean Insight/Ocean Optics and comply with their license terms. OceanLab does not bundle, copy, or modify the SDK, drivers, firmware, EEPROM, or calibration data.
 
 OceanLab checks `OCEANDIRECT_HOME`, `C:\OceanDirect`, and common installation locations. You can also select the SDK root from the lower-right corner of the application. Simulation mode remains available without OceanDirect.
+
+## 2.2.2 USB 断开后补存光谱
+
+USB 掉线或主动断开仪器后，直接在“采集”页点击“保存 TXT”或“保存 CSV”即可补存，无需先重连。图上方的黄色提示会标出“已断开”或“上次连接”、原仪器序列号和采集时间。重连和参数确认不会替换光谱。
+
+- 三个预设分别保留待保存的单次光谱和最近三份已保存的单次记录。切换预设即可查看和补存对应的数据。
+- 连续采集保留断开前最后一帧完整光谱。如果同一预设也有单次数据，可在图上方点击“查看单次记录”或“查看断开前连续帧”切换。保存连续帧不会占用单次历史。
+- 文件使用所选光谱的原始波长、强度、仪器信息、采集时间及实际参数。即使重连了另一台仪器也不会改用新仪器的波长。中断、取消或迟到的旧请求不会产生可保存的新光谱。
+
+**请在同一预设再次采集前补存需要的数据。** 新的完整光谱会替换该预设保留的连续帧，新单次光谱会替换该预设尚未保存的单次光谱。数据只保留在本次运行的内存中，进入模拟模式或退出程序前请先保存。
 
 ## 2.2.1 绘图鼠标操作与 BG 参考
 
@@ -208,10 +218,10 @@ The standard portable package targets Windows 10/11. A separate, isolated toolch
 ```powershell
 cd OceanLab
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup_win7_toolchain.ps1
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_legacy.ps1 -Version "2.1.1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_win7_legacy.ps1 -Version "2.2.2"
 ```
 
-The setup script installs Python 3.7.9 and PyInstaller 5.13.2 only under the repository's ignored `.build-win7` directory. It does not add Python to the system `PATH`. Python 3.7 avoids Python 3.8's Windows 7 dependency on KB2533623. The output is written to `release\OceanLab-2.1.1-win7-x64-legacy.zip`.
+The setup script installs Python 3.7.9 and PyInstaller 5.13.2 only under the repository's ignored `.build-win7` directory. It does not add Python to the system `PATH`. Python 3.7 avoids Python 3.8's Windows 7 dependency on KB2533623. The output is written to `release\OceanLab-2.2.2-win7-x64-legacy.zip`.
 
 Python 3.7 is end-of-life, so the Legacy package is intended only for a required offline or controlled instrument computer. Physical OceanDirect compatibility must be validated on the actual Windows 7 system.
 

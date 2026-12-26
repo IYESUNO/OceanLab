@@ -21,6 +21,15 @@ def context(integration_us: int = 10_000) -> SpectrumContext:
 
 
 class ProcessingAndStorageTest(unittest.TestCase):
+    def test_live_reference_rejects_changed_calibration_with_same_endpoints(self):
+        service = SpectrumService()
+        frame = SpectrumFrame((5., 6., 7.), 1., context())
+        service.accept(frame, (350., 351., 352.))
+        service.capture_reference()
+        self.assertFalse(service.accept(frame, (350., 351., 352.)))
+        self.assertIn("波长网格", service.accept(frame, (350., 351.01, 352.))[0])
+        self.assertIsNone(service.baselines.reference)
+
     def test_reference_matches_saved_txt_rounding_above_1000_nm(self):
         axis = (999.0, 1000.123456784, 1001.0)
         bg = ImportedSpectrum("bg", Path("bg.txt"), tuple(float(f"{x:.12g}") for x in axis), (100.0,) * 3)
